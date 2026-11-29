@@ -16,11 +16,15 @@ import math
 from html import escape
 from datetime import datetime
 from pathlib import Path
+from uuid import uuid4
 from copy import deepcopy
 from contextlib import contextmanager
 import hmac
 import time
-from kalista_campaigns import CampaignChanged, CampaignSelection, list_campaigns
+from kalista_campaigns import (
+    DESCRIPTION_LIMIT, NAME_LIMIT, CampaignChanged, CampaignInfo, CampaignSelection,
+    campaign_catalog, create_named_campaign,
+)
 from kalista_storage import read_state, write_state, StaleState, create_snapshot, list_snapshots, restore_snapshot, undo_entries
 from kalista_engine import (
     DAMAGE_TYPES, DEFAULT, EFFECT_KINDS, ELEMENTS, MAX_LEVEL,
@@ -1590,59 +1594,147 @@ def render_loot_settings(data):
                 except ValueError as exc:st.error(str(exc))
 
 
+def campaign_switch_ready(data):
+    if data['combat_active']:
+        st.caption('Переключение доступно после боя.')
+        return False
+    if has_pending_changes():
+        st.warning('Сохраните текущие правки перед переключением.')
+        if st.button('Сохранить текущие правки', key='campaign_save_draft'):
+            if commit_current(retain_draft=True):
+                st.rerun()
+        return False
+    return True
+
+
+def switch_campaign(target_id, confirmed):
+    if not confirmed:
+        st.warning('Сохраните правки в открытых формах и подтвердите переключение.')
+        return
+    try:
+        selected = CAMPAIGNS.switch(st.session_state['_active_campaign'], target_id)
+    except CampaignChanged:
+        st.rerun()
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        st.error(f"Переключение отменено: {exc}")
+        return
+    clear_campaign_state()
+    st.session_state['_active_campaign'] = selected
+    st.rerun()
+
+
 def render_campaign_selector(data):
     """Return true when the selector should suppress the usual end-of-run save."""
     try:
-        registered = list_campaigns(CAMPAIGNS.root)
-    except OSError as exc:
+        registered = {info.campaign_id: info for info in campaign_catalog(CAMPAIGNS.root) if not info.archived}
+    except (OSError, ValueError) as exc:
         st.error(f"Список кампаний недоступен: {exc}")
         return
     if not registered:
         return
 
-    active = st.session_state['_active_campaign']
-    if active.campaign_id is not None and active.campaign_id not in registered:
-        st.error("Активная кампания отсутствует в списке")
-        return
     legacy_option = "Калиста"
     choices = [legacy_option, *registered]
-    current_choice = active.campaign_id or legacy_option
+    current_choice = st.session_state['_active_campaign'].campaign_id or legacy_option
+    if current_choice not in choices:
+        st.error("Активная кампания отсутствует в списке")
+        return
+
+    def label(value):
+        if value == legacy_option or registered[value].created_at is None:
+            return value
+        return f"{registered[value].name} · {value}"
 
     with st.expander('Кампания'):
-        st.caption('Активная кампания: ' + (active.campaign_id or 'Калиста'))
-        if data['combat_active']:
-            st.caption('Переключение доступно после боя.')
-            return
-        if has_pending_changes():
-            st.warning('Сохраните текущие правки перед переключением или закройте этот раздел.')
-            if st.button('Сохранить текущие правки', key='campaign_save_draft'):
-                if commit_current(retain_draft=True):
-                    st.rerun()
-            return True
+        st.caption('Активная кампания: ' + label(current_choice))
+        if not campaign_switch_ready(data):
+            return has_pending_changes()
 
         with st.form('campaign_switch'):
             chosen = st.selectbox('Выбрать кампанию', choices, index=choices.index(current_choice),
-                                  key='campaign_choice')
+                                  format_func=label, key='campaign_choice')
             confirmed = st.checkbox('Все правки в открытых формах сохранены', key='campaign_confirm')
             apply = st.form_submit_button('Переключить кампанию')
             cancel = st.form_submit_button('Отменить')
         if cancel:
             return True
-        if not apply or chosen == current_choice:
-            return
-        if not confirmed:
-            st.warning('Сохраните правки в открытых формах и подтвердите переключение.')
+        if apply and chosen != current_choice:
+            switch_campaign(None if chosen == legacy_option else chosen, confirmed)
             return True
-        try:
-            selected = CAMPAIGNS.switch(active, None if chosen == legacy_option else chosen)
-        except CampaignChanged:
-            st.rerun()
-        except (OSError, ValueError, TypeError, KeyError) as exc:
-            st.error(f"Переключение отменено: {exc}")
-            return True
-        clear_campaign_state()
-        st.session_state['_active_campaign'] = selected
+
+
+def render_campaign_management(data):
+    st.subheader('Управление кампаниями')
+    active = st.session_state['_active_campaign']
+    try:
+        catalog = campaign_catalog(CAMPAIGNS.root)
+    except (OSError, ValueError) as exc:
+        st.error(f"Список кампаний недоступен: {exc}")
+        return
+
+    notice = st.session_state.pop('_campaign_notice', None)
+    if notice:
+        st.success(notice)
+    if '_campaign_create_request' not in st.session_state:
+        st.session_state['_campaign_create_request'] = uuid4().hex
+    request_id = st.session_state['_campaign_create_request']
+    with st.form(f'create_campaign_{request_id}'):
+        name = st.text_input('Название кампании', max_chars=NAME_LIMIT)
+        description = st.text_input('Краткое описание', max_chars=DESCRIPTION_LIMIT)
+        if st.form_submit_button('Создать кампанию'):
+            try:
+                create_named_campaign(CAMPAIGNS.root, request_id, name, description)
+            except (OSError, ValueError, TypeError, KeyError) as exc:
+                st.error(f"Кампания не создана: {exc}")
+            else:
+                st.session_state.pop('_campaign_create_request')
+                st.session_state['_campaign_notice'] = 'Кампания создана'
+                st.rerun()
+
+    st.divider()
+    ready = campaign_switch_ready(data)
+    confirmed = False
+    if ready:
+        confirmed = st.checkbox('Все правки в открытых формах сохранены',
+                                key='campaign_management_switch_confirm')
+    legacy = CampaignInfo(None, 'Калиста', 'Исходная кампания')
+    for info in [legacy, *catalog]:
+        with st.container(border=True):
+            st.text(info.name)
+            st.text(info.description or 'Описание отсутствует')
+            st.caption('Дата создания: ' + (info.created_at or 'не записана'))
+            selected = info.campaign_id == active.campaign_id
+            status = 'архивная' if info.archived else 'активная' if selected else 'неактивная'
+            st.caption('Статус: ' + status)
+            if info.campaign_id is not None:
+                st.caption('ID: ' + info.campaign_id)
+            operation_key = f"{info.campaign_id}_{info.version}"
+            if not info.archived and st.button('Выбрать для игры', key=f'play_{operation_key}',
+                                               disabled=selected or not ready):
+                switch_campaign(info.campaign_id, confirmed)
+            if selected or info.campaign_id is None:
+                continue
+            if info.archived:
+                if st.button('Восстановить кампанию', key=f'restore_{operation_key}'):
+                    change_campaign_archive(active, info, False)
+            else:
+                with st.form(f'archive_{operation_key}'):
+                    confirmation = st.text_input(f'Введите название для архивирования: {info.name}',
+                                                 max_chars=NAME_LIMIT)
+                    if st.form_submit_button('Архивировать кампанию'):
+                        change_campaign_archive(active, info, True, confirmation)
+
+
+def change_campaign_archive(active, info, archived, confirmation=""):
+    try:
+        CAMPAIGNS.set_archived(active, info, archived, confirmation=confirmation)
+    except CampaignChanged:
         st.rerun()
+    except (OSError, ValueError) as exc:
+        st.error(f"Статус не изменён: {exc}")
+        return
+    st.session_state['_campaign_notice'] = 'Кампания архивирована' if archived else 'Кампания восстановлена'
+    st.rerun()
 
 
 def render_backups():
@@ -1788,7 +1880,9 @@ for pending, selected, search in (("_gm_select_scene", "gm_scene_selected", "gm_
 with st.sidebar:
     st.markdown("<div class='main-title' style='font-size:1.35rem'>✧ Калиста</div>", unsafe_allow_html=True)
     render_sidebar_status()
-    skip_automatic_save = render_campaign_selector(data)
+    skip_automatic_save = False
+    if st.session_state.get('page') != 'Управление кампаниями':
+        skip_automatic_save = render_campaign_selector(data)
     active_scene = scene_record(data, data['active_scene_id'])
     if active_scene: st.caption('Сцена: ' + active_scene['name'])
     st.divider()
@@ -1800,9 +1894,9 @@ with st.sidebar:
         st.session_state.clear();st.rerun()
     # Действия игрока применяются напрямую; очередь согласования больше не используется.
     st.toggle('Режим редактирования',key='_edit_mode',help='Показывает настройки персонажей, сцен и правил.')
-    page=st.radio("Меню",["Обзор","Бой","Отряд","Экипировка","Характеристики","Инвентарь","Заклинания","Квесты","Ведущий","Кубики","Биография"],label_visibility="collapsed", key="page")
+    page=st.radio("Меню",["Обзор","Бой","Отряд","Экипировка","Характеристики","Инвентарь","Заклинания","Квесты","Ведущий","Кубики","Биография","Управление кампаниями"],label_visibility="collapsed", key="page")
     st.divider()
-    if editing():
+    if editing() and page != "Управление кампаниями":
         if st.button("💾 Сохранить",use_container_width=True):
             if commit_current(): st.success("Сохранено")
         st.download_button("📥 Экспорт сохранения", json.dumps(data, ensure_ascii=False, indent=2),
@@ -1827,6 +1921,11 @@ with st.sidebar:
                 for key in list(st.session_state):
                     if key not in ("data", "_role", "_save_revision", "_active_campaign"): del st.session_state[key]
                 persist_and_rerun()
+
+if page == 'Управление кампаниями':
+    render_campaign_management(data)
+    st.stop()
+
 
 def apply_view_item(item):
     log(use_item(data,item));persist_and_rerun('Применение предмета')
