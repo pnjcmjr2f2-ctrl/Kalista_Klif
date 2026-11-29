@@ -1,5 +1,6 @@
 """Full character UI for the ally, shared by the player and GM."""
 from pathlib import Path
+from kalista_characters import campaign_companion
 from kalista_shape_ui import edit_shape
 from copy import deepcopy
 from uuid import uuid4
@@ -13,17 +14,32 @@ from kalista_player_model import EQUIPMENT_SLOTS,ITEM_TYPES,STATS,BONUSES,sheet_
 
 SECTIONS=['Обзор','Бой','Снаряжение','Инвентарь','Заклинания и способности','Характеристики','Квесты','Заметки','Биография','Кубики','Сцена']
 
+def active_campaign_id():
+    return st.session_state['_active_campaign'].campaign_id
+
+
+def active_companion(data):
+    return campaign_companion(data, campaign_id=active_campaign_id())
+
+
 def baseline(data,section):
     key='_ps_baseline_'+section
-    if key not in st.session_state: st.session_state[key]=sheet_snapshot(data,section)
+    if key not in st.session_state: st.session_state[key]=sheet_snapshot(data, section, campaign_id=active_campaign_id())
     return deepcopy(st.session_state[key])
 
 def persist(root,section,values,expected,item_id=None):
     if st.session_state.get('_role') not in ('gm','player'): raise ValueError('Нужен вход в программу')
     path=Path(root)/'kalista_save.json'
+    campaign_id = active_campaign_id()
     for attempt in range(2):
-        saved,revision=read_state(path);latest=e.migrate(saved if saved is not None else deepcopy(e.DEFAULT))
-        candidate=use_player_item(latest,item_id,expected) if item_id else edit_player_sheet(latest,section,values,expected)
+        saved, revision = read_state(path)
+        if saved is None and campaign_id is not None:
+            raise ValueError("Сохранение кампании пустое")
+        latest = e.migrate(saved if saved is not None else deepcopy(e.DEFAULT))
+        if item_id:
+            candidate = use_player_item(latest, item_id, expected, campaign_id=campaign_id)
+        else:
+            candidate = edit_player_sheet(latest, section, values, expected, campaign_id=campaign_id)
         candidate=e.migrate(candidate)
         if candidate['combat_active']: e.refresh_turn_order(candidate)
         label='Предмет Шеогарата' if item_id else 'Лист игрока: '+section
@@ -57,7 +73,7 @@ def tiles(values):
     st.markdown('<div class="stat-grid">'+content+'</div>',unsafe_allow_html=True)
 
 def overview(data,root):
-    a=data['ally'];p=a['sheet_profile']
+    a=active_companion(data);p=a['sheet_profile']
     default_portrait = Path(__file__).resolve().parent / 'assets' / 'sheogarat-portrait.webp'
     portrait = p['portrait_url'] or (str(default_portrait) if default_portrait.is_file() else '')
     if portrait:
@@ -100,7 +116,7 @@ def overview(data,root):
             values=deepcopy(expected);values['xp']=max(0,values['xp']-e.xp_needed(values['level']));values['level']+=1;values['free_points']+=4;commit(root,'attributes',values,expected)
 
 def inventory(data,root):
-    p=data['ally']['sheet_profile'];expected=baseline(data,'inventory')
+    p=active_companion(data)['sheet_profile'];expected=baseline(data,'inventory')
     st.markdown("<div class='main-title' style='font-size:1.6rem'>Инвентарь</div>",unsafe_allow_html=True)
     with st.container(key='inventory_money_player'):
         with st.form('ps_money_form'):
@@ -140,7 +156,7 @@ def item_form(data,root,item,expected):
             commit(root,'inventory',dict(items=items,currency=expected['currency']),expected)
 
 def equipment(data,root):
-    p=data['ally']['sheet_profile'];expected=baseline(data,'equipment')
+    p=active_companion(data)['sheet_profile'];expected=baseline(data,'equipment')
     st.markdown("<div class='main-title' style='font-size:1.6rem'>Экипировка</div>",unsafe_allow_html=True)
     st.caption('Бонусы надетых вещей участвуют в характеристиках. Снятые вещи остаются в резерве. Сопротивления указаны в процентах; итог не выше 95%.')
     for slot in EQUIPMENT_SLOTS:
@@ -188,7 +204,7 @@ def gear_form(root,item,expected,default_slot="Резерв"):
     if item and st.button('Удалить снаряжение',key=prefix+'_delete'):commit(root,'equipment',[old for old in expected if old['id']!=x['id']],expected)
 
 def attributes(data,root):
-    a=data['ally'];p=a['sheet_profile'];expected=baseline(data,'attributes')
+    a=active_companion(data);p=a['sheet_profile'];expected=baseline(data,'attributes')
     st.markdown("<div class='main-title' style='font-size:1.6rem'>Характеристики</div>",unsafe_allow_html=True)
     st.info(f"Свободные очки: **{p['free_points']}** · Уровень **{p['level']}**")
     gear=gear_totals(p)
@@ -240,7 +256,7 @@ def attributes(data,root):
 
 def quests(data,root):
     expected=baseline(data,'quests')
-    for quest in data['ally']['sheet_profile']['quests']:
+    for quest in active_companion(data)['sheet_profile']['quests']:
         with st.expander(quest['name']+' · '+quest['status']):
             from kalista_quest_ui import show_quest
             show_quest(quest)
@@ -261,14 +277,16 @@ def quest_form(root,item,expected):
     if item and st.button('Удалить квест',key=prefix+'_delete'):commit(root,'quests',[q for q in expected if q['id']!=x['id']],expected)
 
 def biography(data,root):
-    p=data['ally']['sheet_profile'];expected=baseline(data,'identity')
+    ally = active_companion(data)
+    p=ally['sheet_profile'];expected=baseline(data,'identity')
     if p['biography']:st.markdown(p['biography'])
     with st.form('ps_identity'):
-        values=dict(name=st.text_input('Имя',data['ally']['name'],key='ps_name'),race=st.text_input('Раса',p['race'],key='ps_race'),klass=st.text_input('Класс',p['class'],key='ps_class'),portrait_url=st.text_input('URL портрета',p['portrait_url'],key='ps_portrait'),biography=st.text_area('Биография',p['biography'],height=220,key='ps_biography'))
+        values=dict(name=st.text_input('Имя',ally['name'],key='ps_name'),race=st.text_input('Раса',p['race'],key='ps_race'),klass=st.text_input('Класс',p['class'],key='ps_class'),portrait_url=st.text_input('URL портрета',p['portrait_url'],key='ps_portrait'),biography=st.text_area('Биография',p['biography'],height=220,key='ps_biography'))
         if st.form_submit_button('Сохранить персонажа'):commit(root,'identity',values,expected)
 
 def abilities(data,root):
-    expected=baseline(data,'actions');actions=[a for a in data['ally']['actions'] if a.get('rule') not in ('move_close','move_far','move_point')]
+    ally = active_companion(data)
+    expected=baseline(data,'actions');actions=[a for a in ally['actions'] if a.get('rule') not in ('move_close','move_far','move_point')]
     st.markdown("<div class='main-title' style='font-size:1.6rem'>Заклинания и способности</div>",unsafe_allow_html=True)
     st.caption('Перезарядка указана в личных ходах. 0 — без перезарядки. Применение — на странице «Бой».')
     for action in actions:
@@ -281,7 +299,7 @@ def abilities(data,root):
                 values=deepcopy(expected);new=next(a for a in values if a['id']==action['id'])
                 new.update(cooldown_left=0,spent=False,charges_left=new['charges_max']);commit(root,'actions',values,expected)
     with st.expander('Расовые и классовые свойства'):
-        st.write(readable_rules(data['ally']['sheet_profile']['abilities']))
+        st.write(readable_rules(ally['sheet_profile']['abilities']))
     with st.expander('Добавить способность'):
         action_form(root,None,expected)
 
@@ -321,11 +339,12 @@ def action_form(root,action,expected):
     if action and st.button('Удалить способность',key=prefix+'_delete'):commit(root,'actions',[old for old in expected if old['id']!=x['id']],expected)
 
 def render_section(section,data,root):
-    if not data['ally'].get('sheet_profile'):st.info('Ведущему нужно загрузить лист персонажа в «Отряде».');return
+    ally = active_companion(data)
+    if not ally.get('sheet_profile'):st.info('Ведущему нужно загрузить лист персонажа в «Отряде».');return
     refresh_button()
     if section=='Заклинания и способности':
         from kalista_skills import render as render_skill_progress
-        render_skill_progress(data,'ally',root/'kalista_save.json')
+        render_skill_progress(data, 'ally', root/'kalista_save.json', campaign_id=active_campaign_id())
     if player_view(section,data,root,commit):return
     if section=='Обзор':overview(data,root)
     elif section=='Снаряжение':equipment(data,root)
@@ -337,7 +356,7 @@ def render_section(section,data,root):
     elif section=='Заметки':
         expected=baseline(data,'notes')
         with st.form('ps_notes_form'):
-            notes=st.text_area('Мои заметки',data['ally']['sheet_profile']['notes'],height=300,key='ps_notes')
+            notes=st.text_area('Мои заметки',ally['sheet_profile']['notes'],height=300,key='ps_notes')
             if st.form_submit_button('Сохранить заметки'):commit(root,'notes',notes,expected)
     elif section=='Кубики':
         count=st.number_input('Количество кубиков',min_value=1,max_value=100,value=1,key='ps_roll_count');sides=st.selectbox('Кубик',[4,6,8,10,12,20,100],index=5,key='ps_roll_sides');mod=st.number_input('Модификатор',value=0,key='ps_roll_mod')

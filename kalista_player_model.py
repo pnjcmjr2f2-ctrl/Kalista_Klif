@@ -116,8 +116,14 @@ def recalc_player(ally):
     p['critical_chance']=max(0,min(95,5+p['stats']['Ловкость']*.05+g['Шанс крита']+a['critical_chance']))
     ally['resists']={e:max(-100,min(95,p['resist_adjustments'][e]+g[e])) for e in p['resist_adjustments']}
 
-def sheet_snapshot(data,section):
-    a=data['ally'];p=a['sheet_profile']
+def sheet_snapshot(data, section, *, campaign_id=None):
+    from kalista_characters import campaign_companion
+
+    return _sheet_snapshot(campaign_companion(data, campaign_id=campaign_id), section)
+
+
+def _sheet_snapshot(a, section):
+    p = a['sheet_profile']
     mapping={'identity':{k:deepcopy(p[k]) for k in ('portrait_url','biography')},
         'inventory':dict(items=deepcopy(p['inventory']),currency=deepcopy(p['currency'])),
         'equipment':deepcopy(p['equipment']),'notes':p['notes'],'quests':deepcopy(p['quests']),
@@ -129,9 +135,14 @@ def sheet_snapshot(data,section):
     if section not in mapping: raise ValueError('Неизвестный раздел')
     return mapping[section]
 
-def edit_player_sheet(data,section,values,expected):
-    candidate=deepcopy(data);a=candidate['ally'];ensure_player_sheet(a);p=a['sheet_profile']
-    if sheet_snapshot(candidate,section)!=expected: raise ValueError('Этот раздел уже изменился. Нажми «Обновить раздел» и повтори правку.')
+def edit_player_sheet(data, section, values, expected, *, campaign_id=None):
+    from kalista_characters import campaign_companion
+
+    candidate = deepcopy(data)
+    a = campaign_companion(candidate, campaign_id=campaign_id)
+    ensure_player_sheet(a)
+    p = a['sheet_profile']
+    if _sheet_snapshot(a, section)!=expected: raise ValueError('Этот раздел уже изменился. Нажми «Обновить раздел» и повтори правку.')
     if section=='identity':
         if set(values)!= {'name','race','klass','portrait_url','biography'}: raise ValueError('Неверная правка персонажа')
         if any(not isinstance(v,str) for v in values.values()) or not values['name'].strip(): raise ValueError('Укажи имя и текстовые поля')
@@ -174,9 +185,13 @@ def edit_player_sheet(data,section,values,expected):
             if request['status']=='pending': request.update(status='rejected',message='Способности изменились; предложи действие заново')
     return candidate
 
-def use_player_item(data,item_id,expected):
-    candidate=deepcopy(data);a=candidate['ally'];ensure_player_sheet(a)
-    if sheet_snapshot(candidate,'inventory')!=expected: raise ValueError('Инвентарь изменился. Обнови раздел.')
+def use_player_item(data, item_id, expected, *, campaign_id=None):
+    from kalista_characters import campaign_companion
+
+    candidate = deepcopy(data)
+    a = campaign_companion(candidate, campaign_id=campaign_id)
+    ensure_player_sheet(a)
+    if _sheet_snapshot(a, 'inventory')!=expected: raise ValueError('Инвентарь изменился. Обнови раздел.')
     item=next((x for x in a['sheet_profile']['inventory'] if x['id']==item_id),None)
     if not item or item['qty']<1 or not item['use']: raise ValueError('Предмет недоступен')
     use=item['use'];value=use['value']

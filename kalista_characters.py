@@ -22,10 +22,13 @@ class CharacterInfo:
     legacy_slot: tuple[str, ...] | None
 
 
+COMPANION_ID = "legacy:companion"
+
+
 # Character ID -> (controller role, combat token, legacy slot)
 _LEGACY_CHARACTERS = {
     "legacy:hero": ("gm", "player", ()),
-    "legacy:companion": ("player", "ally", ("ally",)),
+    COMPANION_ID: ("player", "ally", ("ally",)),
 }
 
 
@@ -179,6 +182,13 @@ def get_mutable_character(data: dict, character_id: str, *,
     if state_campaign_id != active_campaign_id:
         raise ValueError("Состояние персонажа принадлежит другой кампании")
     return _resolve_ally(data, character_id)
+
+
+def campaign_companion(data: dict, *, campaign_id: str | None) -> dict:
+    """Resolve the companion in state already scoped to the active campaign."""
+    return get_mutable_character(
+        data, COMPANION_ID, state_campaign_id=campaign_id, active_campaign_id=campaign_id,
+    )
 
 
 def export_ally(data: dict, character_id: str, *, campaign_id: str | None) -> dict:

@@ -25,6 +25,7 @@ from kalista_campaigns import (
     DESCRIPTION_LIMIT, NAME_LIMIT, CampaignChanged, CampaignInfo, CampaignSelection,
     campaign_catalog, create_named_campaign,
 )
+from kalista_characters import campaign_companion
 from kalista_storage import read_state, write_state, StaleState, create_snapshot, list_snapshots, restore_snapshot, undo_entries
 from kalista_engine import (
     CURRENT_SCHEMA_VERSION, DAMAGE_TYPES, DEFAULT, EFFECT_KINDS, ELEMENTS, MAX_LEVEL,
@@ -110,9 +111,9 @@ def campaign_operation():
         st.rerun()
 
 
-def campaign_write(operation, *args):
+def campaign_write(operation, *args, **kwargs):
     with campaign_operation() as path:
-        return operation(path, *args)
+        return operation(path, *args, **kwargs)
 
 
 def render_campaign_sheet(section, data):
@@ -638,7 +639,7 @@ def render_party(data):
     st.markdown("<div class='main-title'>Отряд</div>", unsafe_allow_html=True)
     if st.button('Отменить последнее изменение', key='party_undo', disabled=not st.session_state.get('_undo_history')):
         undo_last_action()
-    ally = data['ally']
+    ally = campaign_companion(data, campaign_id=st.session_state['_active_campaign'].campaign_id)
     profile = ally.get('sheet_profile')
     if not profile:
         st.info('Шеогарат · Драконит · Уровень 17 · HP 440/690 · Ледяная скорбь.')
@@ -1482,7 +1483,10 @@ def require_access():
 
 def submit_player_action(data, aid, victims, critical=False, destination=None, area_center=None):
     from kalista_direct import apply_player_action
-    latest,revision,messages=campaign_write(apply_player_action,data,aid,victims,destination,area_center)
+    campaign_id = st.session_state['_active_campaign'].campaign_id
+    latest,revision,messages=campaign_write(
+        apply_player_action, data, aid, victims, destination, area_center, campaign_id=campaign_id,
+    )
     st.session_state['data']=latest
     st.session_state['_committed_data']=deepcopy(latest)
     st.session_state['_save_revision']=revision
@@ -1763,10 +1767,12 @@ def render_player():
     sync_campaign()
     latest,revision=read_active_game(active_save_path())
     data=migrate(latest if latest is not None else deepcopy(DEFAULT))
+    campaign_id = st.session_state['_active_campaign'].campaign_id
+    ally = campaign_companion(data, campaign_id=campaign_id)
     public=public_player_state(data)
-    profile=public['ally'].get('sheet_profile')
+    profile=ally.get('sheet_profile')
     if st.session_state.get('player_section')!='Бой':
-        st.markdown("<div class='main-title'>"+escape(public['ally']['name'])+'</div>',unsafe_allow_html=True)
+        st.markdown("<div class='main-title'>"+escape(ally['name'])+'</div>',unsafe_allow_html=True)
         st.caption('Игрок · '+(profile['race']+' · '+profile['class'] if profile else 'Союзник'))
     if public['combat_active'] and st.session_state.get('player_section')!='Бой':
         current=public['turn_order'][public['current_turn']] if public['turn_order'] else None
@@ -1776,18 +1782,18 @@ def render_player():
         if reward:st.success(f"Последний бой: +{reward['xp']} XP уже начислено · уровень {reward['level_after']}")
     section=st.session_state.get('player_section','Обзор')
     if section=='Обзор':render_combatant_card(data,'ally','Твой персонаж',active=True)
-    elif section!='Бой':st.caption(section+' · HP '+str(public['ally']['hp'])+'/'+str(public['ally']['hp_max']))
+    elif section!='Бой':st.caption(section+' · HP '+str(ally['hp'])+'/'+str(ally['hp_max']))
     if section=='Бой':
         actor=get_current_actor(data) if data['combat_active'] else None
         used=sum(x['source']=='ally' and x.get('counts',True) for x in data.get('turn_actions',[]))
         with st.container(key='player_battle_hud'):
-            st.caption(('Раунд '+str(data['round'])+' · ход: '+actor['name'] if actor else 'Бой не начат')+f" · Действия {max(0,2-used)}/2 · Перемещение "+('использовано' if data['ally'].get('movement_used') else 'доступно'))
+            st.caption(('Раунд '+str(data['round'])+' · ход: '+actor['name'] if actor else 'Бой не начат')+f" · Действия {max(0,2-used)}/2 · Перемещение "+('использовано' if ally.get('movement_used') else 'доступно'))
         if data['combat_active']:
             own=bool(actor and actor_token(actor)=='ally')
             if st.button('Конец моего хода',key='player_end_turn',disabled=not own,use_container_width=True):
                 try:
                     from kalista_direct import finish_player_turn
-                    latest,newrev=campaign_write(finish_player_turn,data)
+                    latest,newrev=campaign_write(finish_player_turn, data, campaign_id=campaign_id)
                     st.session_state['data']=latest;st.session_state['_committed_data']=deepcopy(latest);st.session_state['_save_revision']=newrev;st.rerun()
                 except (ValueError,OSError) as exc:st.error(str(exc))
         if not data['combat_active'] and data.get('last_battle_reward'):
