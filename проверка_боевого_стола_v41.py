@@ -1,3 +1,4 @@
+from kalista_auth import Identity
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from copy import deepcopy
@@ -16,7 +17,7 @@ def fresh():
 with TemporaryDirectory() as folder:
  root=Path(folder);source=root/'kalista_app.py';source.write_text(Path(__file__).with_name('kalista_app.py').read_text());save=root/'kalista_save.json'
  for role in ('gm','player'):
-  d,s=fresh();d=e.migrate_save(d);save.write_text(json.dumps(d,ensure_ascii=False));app=AppTest.from_file(str(source),default_timeout=30);app.secrets['access']={'gm_password':'g','player_password':'p'};app.session_state['_role']=role;app.run();page='page' if role=='gm' else 'player_section';app.radio(key=page).set_value('Бой').run();assert not app.exception
+  d,s=fresh();d=e.migrate_save(d);save.write_text(json.dumps(d,ensure_ascii=False));app=AppTest.from_file(str(source),default_timeout=30);app.secrets['access']={'gm_password':'g','player_password':'p'};app.session_state["_identity"]=Identity(role, role);app.run();page='page' if role=='gm' else 'player_section';app.radio(key=page).set_value('Бой').run();assert not app.exception
   key='turn_target_player' if role=='gm' else 'player_battle_target'
   def click_target(**kwargs):return {'epoch':kwargs['epoch'],'target':'enemy:2'}
   with patch.object(board,'_component',side_effect=click_target):app.run()
@@ -42,7 +43,7 @@ print('Passed: map clicks select targets in both roles; no viewing writes; one s
 # Wrong-turn availability is explained before proposal submission.
 with TemporaryDirectory() as folder:
  root=Path(folder);source=root/'kalista_app.py';source.write_text(Path(__file__).with_name('kalista_app.py').read_text());save=root/'kalista_save.json';d,s=fresh();e.start_combat(d);d=e.migrate_save(d);save.write_text(json.dumps(d,ensure_ascii=False))
- app=AppTest.from_file(str(source),default_timeout=30);app.secrets['access']={'gm_password':'g','player_password':'p'};app.session_state['_role']='player';app.run();app.radio(key='player_section').set_value('Бой').run()
+ app=AppTest.from_file(str(source),default_timeout=30);app.secrets['access']={'gm_password':'g','player_password':'p'};app.session_state["_identity"]=Identity('player', 'player');app.run();app.radio(key='player_section').set_value('Бой').run()
  assert not app.exception
  assert any('Сейчас ход другого участника' in x.value for x in app.caption)
  assert all(x.disabled for x in app.button if x.key and x.key.startswith('perform_ally_'))

@@ -1,3 +1,4 @@
+from kalista_auth import Identity
 from copy import deepcopy
 from random import Random
 import kalista_engine as e
@@ -56,7 +57,7 @@ with TemporaryDirectory() as directory:
  d=fresh();conf=settings(d);conf['chances']={k:100 for k in conf['chances']};d['loot_settings']=conf;e.start_combat(d)
  for x in d['enemies']:x['hp']=0
  e.end_combat(d);rid=d['loot_batches'][0]['items'][0]['id'];save=root/'kalista_save.json';save.write_text(json.dumps(d,ensure_ascii=False))
- app=AppTest.from_file(str(source),default_timeout=30);app.secrets['access']={'gm_password':'g','player_password':'p'};app.session_state['_role']='gm';app.session_state['page']='Бой';app.run();assert not app.exception
+ app=AppTest.from_file(str(source),default_timeout=30);app.secrets['access']={'gm_password':'g','player_password':'p'};app.session_state["_identity"]=Identity('gm', 'gm');app.session_state['page']='Бой';app.run();assert not app.exception
  next(b for b in app.button if b.label=='Выдать предмет').click().run();assert not app.exception
  actual,_=read_state(save);assert next(x for x in actual['loot_batches'][0]['items'] if x['id']==rid)['recipient']=='player'
 print('Passed: GM view-mode loot assignment through form and persisted recipient.')

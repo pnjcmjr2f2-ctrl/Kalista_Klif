@@ -1,3 +1,4 @@
+from kalista_auth import Identity
 from pathlib import Path
 from shutil import copyfile
 from tempfile import TemporaryDirectory
@@ -133,7 +134,7 @@ class CampaignManagementTests(TestCase):
         copyfile(Path(__file__).with_name(script.name), script)
         app = AppTest.from_file(str(script))
         app.secrets["access"] = {"gm_password": "g", "player_password": "p"}
-        app.session_state["_role"] = role
+        app.session_state["_identity"] = Identity(role, role)
         self.run_app(app)
         return app
 

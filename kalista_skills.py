@@ -106,9 +106,13 @@ def details(a):
 
 def render(data, owner, path, *, campaign_id=None):
     import streamlit as st
+    from kalista_auth import require_character, session_identity
+    from kalista_characters import character_bindings
     from pathlib import Path
     from kalista_storage import read_state,write_state
     import kalista_engine as e
+    identity = session_identity(st.session_state)
+    require_character(data, identity, character_bindings(data).get(owner))
     actor = hero(data, owner, campaign_id=campaign_id)
     st.info(f"Очки навыков: {actor.get('skill_points',0)} · 1 очко за каждые 4 уровня")
     for key,item in _entries(owner, actor):
@@ -132,6 +136,7 @@ def render(data, owner, path, *, campaign_id=None):
                     if latest is None and owner == 'ally':
                         raise ValueError('Сохранение кампании пустое')
                     latest = e.migrate_save(latest)
+                    require_character(latest, identity, character_bindings(latest).get(owner))
                     if hero(latest, owner, campaign_id=campaign_id)['skill_ranks']!=actor['skill_ranks']:raise ValueError('Ранги изменились; обнови страницу')
                     upgrade(latest, owner, key, campaign_id=campaign_id);e.recalc(latest)
                     revision=write_state(Path(path),latest,revision,e.migrate_save)

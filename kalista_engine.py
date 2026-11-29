@@ -2199,7 +2199,8 @@ def effect_lifetime(effect):
 def public_player_state(data):
     # Whitelist public fields; never render the GM save, notes or hidden NPC records.
     result={key:deepcopy(data[key]) for key in ('combat_active','round','current_turn','turn_order','turn_serial','turn_actions')}
-    result['ally']=deepcopy(participant(data, 'ally'))
+    ally = participant(data, 'ally')
+    result['ally'] = {key: ally[key] for key in ('name', 'hp', 'hp_max')}
     caster = participant(data, 'player')
     result['hero']={key:deepcopy(caster.get(key)) for key in ('name','hp_current','hp_max','mana_current','mana_max')}
     result['fighters']=[{'token':token,'name':target['name'],'hp':target[hp_fields(target)[0]],'hp_max':target[hp_fields(target)[1]],'side':combat_side(data,token)} for token,target in participants(data)]

@@ -1,3 +1,4 @@
+from kalista_auth import Identity
 from copy import deepcopy
 from pathlib import Path
 from shutil import copyfile
@@ -33,7 +34,7 @@ class CampaignIntegrationTests(TestCase):
     def app(self, role="gm"):
         app = AppTest.from_file(str(self.script))
         app.secrets["access"] = {"gm_password": "g", "player_password": "p"}
-        app.session_state["_role"] = role
+        app.session_state["_identity"] = Identity(role, role)
         self.run_app(app)
         return app
 

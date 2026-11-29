@@ -1,3 +1,4 @@
+from kalista_auth import Identity
 from copy import deepcopy
 from unittest.mock import patch
 from pathlib import Path
@@ -29,7 +30,7 @@ s.distribute(foe);assert s.rank(foe['actions'][0])==10 and foe['skill_points']==
 with TemporaryDirectory() as folder:
  root=Path(folder);appfile=root/'kalista_app.py';appfile.write_text(Path(__file__).with_name('kalista_app.py').read_text())
  data=e.migrate(deepcopy(e.DEFAULT));data['level']=21;data['ally']=e.imported_friend();e.recalc(data);data=e.migrate(data);save=root/'kalista_save.json';data=e.migrate_save(data);save.write_text(json.dumps(data,ensure_ascii=False))
- app=AppTest.from_file(str(appfile),default_timeout=40);app.secrets['access']={'gm_password':'g','player_password':'p'};app.session_state['_role']='gm';app.session_state['_edit_mode']=False;app.run();app.radio(key='page').set_value('Заклинания').run();assert not app.exception
+ app=AppTest.from_file(str(appfile),default_timeout=40);app.secrets['access']={'gm_password':'g','player_password':'p'};app.session_state["_identity"]=Identity('gm', 'gm');app.session_state['_edit_mode']=False;app.run();app.radio(key='page').set_value('Заклинания').run();assert not app.exception
  assert json.loads(save.read_text())==data
  button=next(b for b in app.button if str(b.key).startswith('skill_buy_player_spell:'));button.click().run();assert not app.exception
  actual=e.participant(json.loads(save.read_text()),'player');assert actual['skill_points']==4

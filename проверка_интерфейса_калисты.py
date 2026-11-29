@@ -1,3 +1,4 @@
+from kalista_auth import Identity
 import json
 from copy import deepcopy
 from pathlib import Path
@@ -86,7 +87,7 @@ class KalistaInterfaceTests(TestCase):
                     original = save.read_bytes()
                     app = AppTest.from_file(str(script), default_timeout=15)
                     app.secrets["access"] = {"gm_password": "g", "player_password": "p"}
-                    app.session_state["_role"] = "gm"
+                    app.session_state["_identity"] = Identity("gm", "gm")
                     app.session_state["_edit_mode"] = True
                     self.rerun(app)
                     saved, _ = read_state(save)
@@ -174,7 +175,7 @@ class KalistaInterfaceTests(TestCase):
                     self.assertFalse(saved.keys() & KALISTA_ROOT_FIELDS["character"])
                     restarted = AppTest.from_file(str(script), default_timeout=15)
                     restarted.secrets["access"] = app.secrets["access"]
-                    restarted.session_state["_role"] = "gm"
+                    restarted.session_state["_identity"] = Identity("gm", "gm")
                     restarted.session_state["_edit_mode"] = True
                     raw = save.read_bytes()
                     media = MemoryMediaFileStorage("/mock/media")

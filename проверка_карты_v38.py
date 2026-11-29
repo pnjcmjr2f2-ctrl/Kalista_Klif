@@ -1,3 +1,4 @@
+from kalista_auth import Identity
 from copy import deepcopy
 from unittest.mock import patch
 from pathlib import Path
@@ -77,7 +78,7 @@ with TemporaryDirectory() as directory:
  root=Path(directory);source=root/'kalista_app.py';source.write_text(Path(__file__).with_name('kalista_app.py').read_text());save=root/'kalista_save.json'
  for role in ('gm','player'):
   for editing in (False,True):
-   d,s=fresh();d=e.migrate_save(d);save.write_text(json.dumps(d,ensure_ascii=False));app=AppTest.from_file(str(source),default_timeout=30);app.secrets['access']={'gm_password':'g','player_password':'p'};app.session_state['_role']=role;app.session_state['_edit_mode']=editing;app.run()
+   d,s=fresh();d=e.migrate_save(d);save.write_text(json.dumps(d,ensure_ascii=False));app=AppTest.from_file(str(source),default_timeout=30);app.secrets['access']={'gm_password':'g','player_password':'p'};app.session_state["_identity"]=Identity(role, role);app.session_state['_edit_mode']=editing;app.run()
    app.radio(key='page' if role=='gm' else 'player_section').set_value('Бой').run();assert not app.exception,(role,editing,app.exception)
    if role=='gm':
     app.selectbox(key='battle_spell').set_value(s['id']).run();assert not app.exception

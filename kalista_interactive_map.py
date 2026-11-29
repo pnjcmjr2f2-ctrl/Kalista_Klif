@@ -7,11 +7,11 @@ from kalista_map import point
 
 _component = components.declare_component('kalista_tactical_map', path=str(Path(__file__).parent/'components'/'tactical_map'))
 
-def tactical_map(data, source, key, center=None, radius=0, mode='move', selected=None,target=None,target_key=None,range_m=None,shape="circle",cone_length=0,cone_angle=60):
+def tactical_map(data, source, key, center=None, radius=0, mode='move', selected=None,target=None,target_key=None,range_m=None,shape="circle",cone_length=0,cone_angle=60,private_token=None):
     from kalista_engine import participants, hp_fields, combat_side,get_current_actor,actor_token
     current=get_current_actor(data) if data['combat_active'] else None
     active=actor_token(current) if current else source
-    actors=[dict(id=t,name=a['name'],position=data['positions'][t],enemy=combat_side(data,t)=='Враг',active=t==active,hp=a[hp_fields(a)[0]],hp_max=a[hp_fields(a)[1]],portrait='kalista.png' if t=='player' else (a.get('sheet_profile',{}).get('portrait_url') or 'sheogarat.webp') if t=='ally' else '',effects=[e['name'] for e in a.get('effects',[])][:3]) for t,a in participants(data) if a[hp_fields(a)[0]]>0]
+    actors=[dict(id=t,name=a['name'],position=data['positions'][t],enemy=combat_side(data,t)=='Враг',active=t==active,hp=a[hp_fields(a)[0]],hp_max=a[hp_fields(a)[1]],portrait='kalista.png' if t=='player' else (((a.get('sheet_profile') or {}).get('portrait_url') if private_token is None or private_token == t else None) or 'sheogarat.webp') if t=='ally' else '',effects=[e['name'] for e in a.get('effects',[])][:3]) for t,a in participants(data) if a[hp_fields(a)[0]]>0]
     from kalista_map_background import background, map_id
     backdrop=background(data)
     palette=st.session_state.get('_board_palette_'+source,[]) if key.startswith('shared_map_') else []

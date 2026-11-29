@@ -1,6 +1,7 @@
 """Shared editor for registered character sheets."""
 from pathlib import Path
 from contextvars import ContextVar
+from kalista_auth import require_character, session_identity
 from kalista_characters import COMPANION_ID, HERO_ID, character_controller, equipment_owner, get_character
 from kalista_shape_ui import edit_shape
 from copy import deepcopy
@@ -19,7 +20,7 @@ def active_campaign_id():
     return st.session_state['_active_campaign'].campaign_id
 
 
-_sheet_scope = ContextVar("sheet_scope", default=(COMPANION_ID, None, None))
+_sheet_scope = ContextVar("sheet_scope", default=(COMPANION_ID, None, None, None))
 
 
 def active_character(data):
@@ -73,18 +74,13 @@ def retain_sheet_widgets():
 
 
 def sheet_editing():
-    return _sheet_scope.get()[0] != COMPANION_ID or editing()
+    return editing() or (_sheet_scope.get()[0] != COMPANION_ID and st.session_state.get("_role") == "gm")
 
 
 def _authorize_sheet(data, character_id):
     if character_id == HERO_ID:
         raise ValueError("Лист Калисты открывается в её собственных разделах")
-    role = st.session_state.get("_role")
-    if role == "gm":
-        return
-    if (role != "player" or character_id != COMPANION_ID or
-            character_controller(data, character_id) != {"role": "player", "id": "player"}):
-        raise ValueError("Нет доступа к этому листу")
+    require_character(data, session_identity(st.session_state), character_id)
 
 
 def baseline(data,section):
@@ -92,6 +88,7 @@ def baseline(data,section):
     if key not in st.session_state:
         st.session_state[key]=sheet_snapshot(data, section, campaign_id=active_campaign_id(),
                                              character_id=_sheet_scope.get()[0])
+        st.session_state[key + ":revision"] = _sheet_scope.get()[3]
     return deepcopy(st.session_state[key])
 
 
@@ -107,7 +104,7 @@ def clear_character_widgets(prefix):
 
 
 def persist(root,section,values,expected,item_id=None):
-    character_id, draft, _ = _sheet_scope.get()
+    character_id, draft, _, seen_revision = _sheet_scope.get()
     if st.session_state.get('_role') not in ('gm','player'):
         raise ValueError('Нужен вход в программу')
     if draft is not None:
@@ -127,6 +124,10 @@ def persist(root,section,values,expected,item_id=None):
             raise ValueError("Сохранение кампании пустое")
         latest = e.migrate_save(saved if saved is not None else deepcopy(e.DEFAULT))
         _authorize_sheet(latest, character_id)
+        if session_identity(st.session_state).role == "player":
+            section_revision = st.session_state.get(widget_key("_ps_baseline_" + section) + ":revision", seen_revision)
+            if section_revision is not None and section_revision != revision:
+                raise ValueError("Игра обновилась; нажми «Обновить раздел» и повтори правку")
         if item_id:
             candidate = use_player_item(latest, item_id, expected, campaign_id=campaign_id, character_id=character_id)
         else:
@@ -437,9 +438,9 @@ def action_form(root,action,expected):
             commit(root,'actions',values,expected)
     if action and st.button('Удалить способность',key=widget_key(prefix+'_delete')):commit(root,'actions',[old for old in expected if old['id']!=x['id']],expected)
 
-def render_section(section,data,root,*,character_id=COMPANION_ID,draft=False):
+def render_section(section,data,root,*,character_id=COMPANION_ID,draft=False,revision=None):
     _authorize_sheet(data, character_id)
-    scope = _sheet_scope.set((character_id, data if draft else None, section))
+    scope = _sheet_scope.set((character_id, data if draft else None, section, revision))
     try:
         _render_section(section, data, root)
     finally:
@@ -453,7 +454,7 @@ def _render_section(section,data,root):
     if section=='Заклинания и способности' and _sheet_scope.get()[0] == COMPANION_ID:
         from kalista_skills import render as render_skill_progress
         render_skill_progress(data, 'ally', root/'kalista_save.json', campaign_id=active_campaign_id())
-    if not sheet_editing() and player_view(section,data,root,commit):return
+    if not sheet_editing() and player_view(section,data,root,commit, token=sheet_token(data), snapshot=baseline, widget_key=widget_key):return
     if section=='Обзор':overview(data,root)
     elif section=='Снаряжение':equipment(data,root)
     elif section=='Инвентарь':inventory(data,root)

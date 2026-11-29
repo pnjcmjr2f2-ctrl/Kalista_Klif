@@ -1,3 +1,4 @@
+from kalista_auth import Identity
 from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -73,14 +74,14 @@ class UniversalPartyTests(TestCase):
             write_state(path, state, revision(""), engine.migrate_save)
             app = AppTest.from_file(str(script), default_timeout=20)
             app.secrets["access"] = {"gm_password": "g", "player_password": "p"}
-            app.session_state["_role"] = "player"
+            app.session_state["_identity"] = Identity("player", "player")
             app.session_state["player_section"] = "Бой"
             app.run()
             self.assertFalse(list(app.exception))
             app.selectbox(key="player_controlled_token").set_value(TOKEN).run()
             self.assertFalse(list(app.exception))
-            self.assertFalse(app.button(key="player_end_turn").disabled)
-            app.button(key="player_end_turn").click().run()
+            self.assertFalse(next(button for button in app.button if button.label == "Конец моего хода").disabled)
+            next(button for button in app.button if button.label == "Конец моего хода").click().run()
             self.assertFalse(list(app.exception))
             current, _ = load_current_state(path)
             self.assertNotEqual(engine.actor_token(engine.get_current_actor(current)), TOKEN)

@@ -1,3 +1,4 @@
+from kalista_auth import Identity
 from copy import deepcopy
 from pathlib import Path
 from shutil import copyfile
@@ -108,7 +109,7 @@ class CharacterCreatorInterfaceTests(TestCase):
     def app(self, role):
         app = AppTest.from_file(str(self.script), default_timeout=25)
         app.secrets["access"] = {"gm_password": "g", "player_password": "p"}
-        app.session_state["_role"] = role
+        app.session_state["_identity"] = Identity(role, role)
         if role == "gm":
             app.session_state["page"] = "Отряд"
             app.session_state["_edit_mode"] = True

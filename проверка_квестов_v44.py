@@ -1,4 +1,5 @@
 """Quest recovery, readable rewards and explicit saves in both character sheets."""
+from kalista_auth import Identity
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from copy import deepcopy
@@ -17,7 +18,7 @@ d['quests'][0].update(desc='Авторское описание',reward={'xp':77
 assert reward(e.migrate(d)['quests'][0])=='Опыт: 777\nПредметы: Название: Ключ\nКоличество: 1'
 with TemporaryDirectory() as folder:
     root=Path(folder);source=root/'kalista_app.py';source.write_text(Path(__file__).with_name('kalista_app.py').read_text());save=root/'kalista_save.json';d=e.migrate_save(d);save.write_text(json.dumps(d,ensure_ascii=False))
-    app=AppTest.from_file(str(source),default_timeout=30);app.secrets['access']={'gm_password':'g','player_password':'p'};app.session_state['_role']='gm';app.run();app.radio(key='page').set_value('Квесты').run();assert not app.exception
+    app=AppTest.from_file(str(source),default_timeout=30);app.secrets['access']={'gm_password':'g','player_password':'p'};app.session_state["_identity"]=Identity('gm', 'gm');app.run();app.radio(key='page').set_value('Квесты').run();assert not app.exception
     assert any('Авторское описание' in x.value for x in app.markdown)
     assert any('Опыт: 777' in x.value for x in app.markdown)
     assert json.loads(save.read_text())==d
@@ -31,7 +32,7 @@ with TemporaryDirectory() as folder:
     next(x for x in app.button if x.key=='FormSubmitter:aq-Добавить квест').click().run();assert not app.exception
     actual=json.loads(save.read_text());assert e.participant(actual,'player')['quests'][-1]['reward']=='100 XP и 3 золотых'
     assert all(e.participant(actual,'player')[k]==e.participant(d,'player')[k] for k in ('gold','xp')),'Editing quest granted rewards'
-    player=AppTest.from_file(str(source),default_timeout=30);player.secrets['access']={'gm_password':'g','player_password':'p'};player.session_state['_role']='player';player.session_state['_edit_mode']=True;player.run();player.radio(key='player_section').set_value('Квесты').run();assert not player.exception
+    player=AppTest.from_file(str(source),default_timeout=30);player.secrets['access']={'gm_password':'g','player_password':'p'};player.session_state["_identity"]=Identity('player', 'player');player.session_state['_edit_mode']=True;player.run();player.radio(key='player_section').set_value('Квесты').run();assert not player.exception
     player.text_input(key='ps_quest_new_name').set_value('Поручение Шеогарату');player.text_area(key='ps_quest_new_desc').set_value('Доставить ответ');player.text_area(key='ps_quest_new_reward').set_value('50 XP')
     next(x for x in player.button if x.label=='Сохранить квест').click().run();assert not player.exception
     actual=json.loads(save.read_text());assert e.participant(actual, 'ally')['sheet_profile']['quests'][0]['reward']=='50 XP'

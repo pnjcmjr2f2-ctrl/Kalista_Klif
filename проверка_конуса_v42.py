@@ -1,3 +1,4 @@
+from kalista_auth import Identity
 from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -46,7 +47,7 @@ with TemporaryDirectory() as folder:
  root=Path(folder);source=root/'kalista_app.py';source.write_text(Path(__file__).with_name('kalista_app.py').read_text());save=root/'kalista_save.json'
  for role in ('gm','player'):
   for editing in (False,True):
-   d,s=fresh();d=e.migrate_save(d);save.write_text(json.dumps(d,ensure_ascii=False));app=AppTest.from_file(str(source),default_timeout=30);app.secrets['access']={'gm_password':'g','player_password':'p'};app.session_state['_role']=role;app.session_state['_edit_mode']=editing;app.run()
+   d,s=fresh();d=e.migrate_save(d);save.write_text(json.dumps(d,ensure_ascii=False));app=AppTest.from_file(str(source),default_timeout=30);app.secrets['access']={'gm_password':'g','player_password':'p'};app.session_state["_identity"]=Identity(role, role);app.session_state['_edit_mode']=editing;app.run()
    app.radio(key='page' if role=='gm' else 'player_section').set_value('Заклинания' if role=='gm' else 'Заклинания и способности').run();assert not app.exception
    assert any(x.label=='Форма области' for x in app.selectbox)==editing
    app.radio(key='page' if role=='gm' else 'player_section').set_value('Бой').run();assert not app.exception
@@ -58,7 +59,7 @@ print('Passed: radial/angular boundaries, rotation, aim distance independence, c
 
 with TemporaryDirectory() as folder:
  root=Path(folder);source=root/'kalista_app.py';source.write_text(Path(__file__).with_name('kalista_app.py').read_text());save=root/'kalista_save.json';d,s=fresh();d=e.migrate_save(d);save.write_text(json.dumps(d,ensure_ascii=False))
- app=AppTest.from_file(str(source),default_timeout=30);app.secrets['access']={'gm_password':'g','player_password':'p'};app.session_state['_role']='gm';app.session_state['_edit_mode']=True;app.run();app.radio(key='page').set_value('Заклинания').run()
+ app=AppTest.from_file(str(source),default_timeout=30);app.secrets['access']={'gm_password':'g','player_password':'p'};app.session_state["_identity"]=Identity('gm', 'gm');app.session_state['_edit_mode']=True;app.run();app.radio(key='page').set_value('Заклинания').run()
  other=next(x for x in e.participant(d,'player')['spells'] if x['area_shape']=='circle');prefix='spell_shape_'+str(other['id'])
  app.selectbox(key=prefix+'_shape').set_value('cone')
  button=app.button(key=prefix+'_save')

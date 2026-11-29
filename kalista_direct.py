@@ -1,16 +1,14 @@
 """Direct player actions, simulated on fresh state and committed with CAS."""
 from copy import deepcopy
 from datetime import datetime
-from kalista_characters import character_bindings, character_controller, get_mutable_character
+from kalista_characters import character_bindings, get_mutable_character
+from kalista_auth import Identity, require_character
 from kalista_storage import read_state,write_state
 import kalista_engine as e
 
 def _controlled_actor(state, token, controller_id, campaign_id):
     character_id = character_bindings(state).get(token)
-    if character_id is None or character_controller(state, character_id) != {
-        "role": "player", "id": controller_id,
-    }:
-        raise ValueError("Персонаж назначен другому контроллеру")
+    require_character(state, Identity("player", controller_id), character_id)
     return get_mutable_character(state, character_id, state_campaign_id=campaign_id,
                                  active_campaign_id=campaign_id)
 

@@ -133,10 +133,10 @@ def show_text_value(value):
     elif value is not None:st.write(str(value))
 
 
-def player_view(section,data,root,commit):
+def player_view(section,data,root,commit, *, token, snapshot, widget_key):
     if editing() or section in ('Обзор','Бой','Кубики','Сцена'):return False
-    a=e.participant(data,'ally');p=a['sheet_profile'];st.subheader(section)
-    selected=st.selectbox('Редкость предметов',['Все']+list(e.RARITIES),key='ps_view_rarity_'+section) if section in ('Снаряжение','Инвентарь') else 'Все'
+    a=e.participant(data,token);p=a['sheet_profile'];st.subheader(section)
+    selected=st.selectbox('Редкость предметов',['Все']+list(e.RARITIES),key=widget_key('ps_view_rarity_'+section)) if section in ('Снаряжение','Инвентарь') else 'Все'
     if section=='Характеристики':
         show_stats(p['stats'].items());st.caption(f"Уровень {p['level']} · Свободные очки {p['free_points']}")
         show_stats([('Броня',a['armor']),('Атака',p['attack']),('Критический урон',p['critical_damage']),('Шанс крита',str(p['critical_chance'])+'%'),('Уклонение',f"{e.evasion_chance(a)*100:.1f}%"),('Сила заклинаний',f"+{a.get('spell_power',0)*100:g}%")])
@@ -145,7 +145,7 @@ def player_view(section,data,root,commit):
     elif section=='Заклинания и способности':show_book(a['actions'])
     elif section=='Снаряжение':
         from kalista_player_model import EQUIPMENT_SLOTS
-        with st.container(key='equipment_cards_ally'):
+        with st.container(key=widget_key('equipment_cards_ally')):
             columns=st.columns(2)
         for slot_index,slot in enumerate(EQUIPMENT_SLOTS):
             items=[x for x in p['equipment'] if x['equipped'] and x['slot']==slot and (selected=='Все' or x.get('rarity','Обычный')==selected)]
@@ -159,28 +159,26 @@ def player_view(section,data,root,commit):
                         with st.expander('Все свойства · '+x['name']):show_gear(x)
         with st.expander('Резерв'):
             from copy import deepcopy
-            from kalista_player_model import sheet_snapshot
             for x in p['equipment']:
                 if not x['equipped'] and (selected=='Все' or x.get('rarity','Обычный')==selected):
                     gear_summary(x)
                     with st.expander('Свойства и сравнение · '+x['name']):
-                        show_gear(x);show_comparison(data,x,'ally')
-                    if x['slot'] in EQUIPMENT_SLOTS and st.button('Надеть',key='ps_reserve_equip_'+x['id']):
-                        expected=sheet_snapshot(data,'equipment');values=deepcopy(expected)
+                        show_gear(x);show_comparison(data,x,token)
+                    if x['slot'] in EQUIPMENT_SLOTS and st.button('Надеть',key=widget_key('ps_reserve_equip_'+x['id'])):
+                        expected=snapshot(data,'equipment');values=deepcopy(expected)
                         for old in values:
                             if old['slot']==x['slot']:old['equipped']=old['id']==x['id']
                         commit(root,'equipment',values,expected)
     elif section=='Инвентарь':
-        from kalista_player_model import sheet_snapshot
         st.caption(f"Золото {p['currency']['gold']} · Серебро {p['currency']['silver']} · Медь {p['currency']['copper']}")
-        expected=sheet_snapshot(data,'inventory')
+        expected=snapshot(data,'inventory')
         for x in p['inventory']:
             if selected!='Все' and x.get('rarity','Обычный')!=selected:continue
             with st.container(border=True):
                 cols=st.columns([4,1]);cols[0].write(f"**{x['name']}** × {x['qty']}")
                 cols[0].markdown(rarity_badge(x),unsafe_allow_html=True)
                 inventory_details(x)
-                if x.get('use') and cols[1].button('Применить',key='ps_view_use_'+x['id'],disabled=x['qty']<=0 or x['use']['value']<=0):commit(root,'inventory',None,expected,x['id'])
+                if x.get('use') and cols[1].button('Применить',key=widget_key('ps_view_use_'+x['id']),disabled=x['qty']<=0 or x['use']['value']<=0):commit(root,'inventory',None,expected,x['id'])
     elif section=='Квесты':
         for x in p['quests']:
             with st.expander(x['name']+' · '+x['status']):

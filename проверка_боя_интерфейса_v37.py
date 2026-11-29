@@ -1,3 +1,4 @@
+from kalista_auth import Identity
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from copy import deepcopy
@@ -12,7 +13,7 @@ def fresh():
 with TemporaryDirectory() as directory:
  root=Path(directory);source=root/'kalista_app.py';source.write_text(Path(__file__).with_name('kalista_app.py').read_text());save=root/'kalista_save.json'
  d=fresh();d=e.migrate_save(d);save.write_text(json.dumps(d,ensure_ascii=False))
- app=AppTest.from_file(str(source),default_timeout=30);app.secrets['access']={'gm_password':'g','player_password':'p'};app.session_state['_role']='player';app.run();app.radio(key='player_section').set_value('Бой').run();assert not app.exception
+ app=AppTest.from_file(str(source),default_timeout=30);app.secrets['access']={'gm_password':'g','player_password':'p'};app.session_state["_identity"]=Identity('player', 'player');app.run();app.radio(key='player_section').set_value('Бой').run();assert not app.exception
  app.selectbox(key='player_battle_target').set_value('enemy:2').run();assert not app.exception
  attack=next(x['id'] for x in e.participant(d,'ally')['actions'] if x['name']=='Удар оружием')
  app.selectbox(key='action_choice_ally').set_value(attack).run();assert app.multiselect(key='action_targets_ally_'+attack).value==['enemy:2']

@@ -1,3 +1,4 @@
+from kalista_auth import Identity
 import sys,json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -7,7 +8,7 @@ sys.path.insert(0,str(ROOT))
 import kalista_engine as e
 from kalista_storage import read_state,write_state,StaleState
 def gm_app(*args,**kwargs):
- app=AppTest.from_file(*args,**kwargs);app.secrets['access']={'gm_password':'test-gm','player_password':'test-player'};app.session_state['_role']='gm';app.session_state['_edit_mode']=True;return app
+ app=AppTest.from_file(*args,**kwargs);app.secrets['access']={'gm_password':'test-gm','player_password':'test-player'};app.session_state["_identity"]=Identity('gm', 'gm');app.session_state['_edit_mode']=True;return app
 from streamlit.testing.v1 import AppTest
 
 def fresh():
@@ -83,7 +84,7 @@ with TemporaryDirectory() as directory:
   gm.radio(key='page').set_value(page).run();assert not gm.exception,(page,gm.exception)
  # Unauthenticated and player sessions never render GM controls / exports / secrets.
  anon=AppTest.from_file(str(p),default_timeout=30);anon.secrets['access']={'gm_password':'test-gm','player_password':'test-player'};anon.run();assert not anon.exception and not any(b.label=='💾 Сохранить' for b in anon.button)
- player=AppTest.from_file(str(p),default_timeout=30);player.secrets['access']={'gm_password':'test-gm','player_password':'test-player'};player.session_state['_role']='player';player.run();assert not player.exception
+ player=AppTest.from_file(str(p),default_timeout=30);player.secrets['access']={'gm_password':'test-gm','player_password':'test-player'};player.session_state["_identity"]=Identity('player', 'player');player.run();assert not player.exception
  player.radio(key='player_section').set_value('Бой').run();assert not player.exception
  assert not player.get('file_uploader') and not player.get('download_button') and not any(r.key=='page' for r in player.radio)
  assert 'SECRET' not in str(player)

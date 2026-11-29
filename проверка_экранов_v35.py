@@ -1,3 +1,4 @@
+from kalista_auth import Identity
 from pathlib import Path
 import sys,json
 from copy import deepcopy
@@ -22,7 +23,7 @@ with TemporaryDirectory() as tmp:
   for role,(selector,sections) in pages.items():
    for editing in (False,True):
     save.write_text(json.dumps(d,ensure_ascii=False))
-    app=AppTest.from_file(str(source),default_timeout=40);app.secrets['access']={'gm_password':'g','player_password':'p'};app.session_state['_role']=role;app.session_state['_edit_mode']=editing;app.run()
+    app=AppTest.from_file(str(source),default_timeout=40);app.secrets['access']={'gm_password':'g','player_password':'p'};app.session_state["_identity"]=Identity(role, role);app.session_state['_edit_mode']=editing;app.run()
     for page in sections:
      app.radio(key=selector).set_value(page).run();assert not app.exception,(combat,role,editing,page,app.exception)
      assert not app.get('json') and not app.get('code'),(role,page,'Raw data')

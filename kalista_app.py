@@ -19,19 +19,19 @@ from pathlib import Path
 from uuid import uuid4
 from copy import deepcopy
 from contextlib import contextmanager
-import hmac
+from kalista_auth import SESSION_IDENTITY, Identity, accounts, authenticate, controlled_tokens, reassign_character, require_character, session_identity
 import time
 from kalista_campaigns import (
     DESCRIPTION_LIMIT, NAME_LIMIT, CampaignChanged, CampaignInfo, CampaignSelection,
     campaign_catalog, create_named_campaign,
 )
 from kalista_characters import (
-    COMPANION_ID, HERO_ID, assign_controller, campaign_companion, character_bindings,
+    COMPANION_ID, HERO_ID, campaign_companion, character_bindings,
     character_controller, get_character, list_characters, register_character,
 )
 from kalista_storage import (
     StaleState, create_snapshot, list_snapshots, load_current_state,
-    restore_snapshot, undo_entries, write_state,
+    read_state, restore_snapshot, undo_entries, write_state,
 )
 from kalista_engine import (
     CURRENT_SCHEMA_VERSION, DAMAGE_TYPES, DEFAULT, EFFECT_KINDS, ELEMENTS, MAX_LEVEL,
@@ -86,7 +86,7 @@ def has_pending_changes():
 
 def clear_campaign_state():
     for key in list(st.session_state):
-        if key != '_role':
+        if key not in ('_role', SESSION_IDENTITY):
             del st.session_state[key]
 
 
@@ -127,7 +127,19 @@ def campaign_write(operation, *args, **kwargs):
 
 def render_campaign_sheet(section, data, *, character_id=COMPANION_ID, draft=False):
     with campaign_operation() as path:
-        render_player_sheet_section(section, data, path.parent, character_id=character_id, draft=draft)
+        identity = session_identity(st.session_state)
+        sheet_revision = None
+        if identity.role == "player":
+            try:
+                if draft:
+                    raise ValueError("Черновики создания доступны ведущему")
+                latest, sheet_revision = read_state(path)
+                data = migrate_save(latest if latest is not None else DEFAULT)
+                require_character(data, identity, character_id)
+            except (ValueError, OSError) as exc:
+                st.error(str(exc))
+                return
+        render_player_sheet_section(section, data, path.parent, character_id=character_id, draft=draft, revision=sheet_revision)
 
 
 def read_active_game():
@@ -158,7 +170,7 @@ def save(d, *, retain_draft=False):
             return False
         st.session_state['_sync_notice'] = 'Игра обновилась на другом экране. Твоё действие не применено; повтори его с актуальными данными.'
         for key in list(st.session_state):
-            if key not in ('_role', '_active_campaign', '_save_revision', '_sync_notice'): del st.session_state[key]
+            if key not in ('_role', SESSION_IDENTITY, '_active_campaign', '_save_revision', '_sync_notice'): del st.session_state[key]
         st.rerun()
     except (OSError, ValueError, TypeError, KeyError) as exc:
         st.error(f'Не удалось сохранить: {exc}. Предыдущее сохранение не перезаписано.')
@@ -322,7 +334,7 @@ def undo_last_action():
         st.session_state['_committed_data']=deepcopy(restored)
         st.session_state['_save_revision']=revision
         st.session_state['_undo_history']=[]
-        keep={'data','_committed_data','_undo_history','page','battle_section','gm_section','_battle_preferences','_save_revision','_role','_edit_mode','_active_campaign'}
+        keep={'data','_committed_data','_undo_history','page','battle_section','gm_section','_battle_preferences','_save_revision','_role',SESSION_IDENTITY,'_edit_mode','_active_campaign'}
         for key in list(st.session_state):
             if key not in keep:del st.session_state[key]
         st.rerun()
@@ -635,11 +647,11 @@ def render_stat_grid(values, elements=False):
 
 
 def roster_controllers(data):
-    return list(dict.fromkeys(
-        (assignment["role"], assignment["id"])
-        for character in list_characters(data)
-        for assignment in [character_controller(data, character.character_id)]
-    ))
+    assigned = [(entry["role"], entry["id"])
+                for character in list_characters(data)
+                for entry in [character_controller(data, character.character_id)]]
+    configured = [(identity.role, identity.controller_id) for identity, _ in accounts(access_config()).values()]
+    return list(dict.fromkeys(assigned + configured))
 
 
 def controller_label(controller):
@@ -752,7 +764,7 @@ def render_roster(data):
                                   format_func=controller_label, key=prefix + ":choice")
         if st.form_submit_button("Назначить контроллера"):
             candidate = deepcopy(data)
-            assign_controller(candidate, character_id, *controller)
+            reassign_character(candidate, session_identity(st.session_state), character_id, *controller)
             label = f"Изменён контроллер: {names[character_id]}"
             log(label, data=candidate)
             if commit_current(label, retain_draft=True, candidate=candidate):
@@ -859,7 +871,7 @@ def render_focus_cards(data,source_token,target_token,player_mode=False):
     for token,title in ((source_token,'Твой персонаж' if player_mode else 'Действует'),(target_token,'Цель')):
         target=participant(data,token);hp,maximum=hp_fields(target)
         shield=sum(x['value'] for x in target.get('effects',[]) if x['kind']=='shield')
-        profile=target.get('sheet_profile',{})
+        profile=(target.get('sheet_profile') or {}) if not player_mode or token == source_token else {}
         level=target.get('level',profile.get('level'))
         identity=' · '.join(str(x) for x in (target.get('race',profile.get('race','')),target.get('class',profile.get('class','')),'Ур. '+str(level) if level else '') if x)
         ratio=max(0,min(100,100*target[hp]/max(1,target[maximum])))
@@ -875,7 +887,7 @@ def render_focus_cards(data,source_token,target_token,player_mode=False):
     st.markdown('<div class="focus-cards">'+''.join(cards)+'</div>',unsafe_allow_html=True)
 
 
-def render_combatant_card(data, token, title, active=False):
+def render_combatant_card(data, token, title, active=False, *, public=False):
     target = participant(data, token)
     hp_key, maximum_key = hp_fields(target)
     shield = sum(effect["value"] for effect in target.get("effects", []) if effect["kind"] == "shield")
@@ -883,12 +895,12 @@ def render_combatant_card(data, token, title, active=False):
     identity = [role]
     if target.get("level"): identity.append(f"Уровень {target['level']}")
     if token == "player": identity.extend([target.get("race", ""), target.get("class", "")])
-    elif target.get("sheet_profile"):
+    elif not public and target.get("sheet_profile"):
         profile = target["sheet_profile"]
         identity.extend([profile["race"], profile["class"], f"Уровень {profile['level']}"])
     elif target.get("size"): identity.append(target["size"])
     if target.get("is_elite"): identity.append("Элитный")
-    if target.get("description"): identity.append(target["description"][:160])
+    if not public and target.get("description"): identity.append(target["description"][:160])
     ratio = min(100, max(0, 100 * target[hp_key] / max(1, target[maximum_key])))
     details = [f"Броня {effective_defense(target, 'Физический')}", f"Щит {shield}"]
     if "mana_current" in target: details.append(f"MP {target['mana_current']}/{target['mana_max']}")
@@ -1009,7 +1021,7 @@ def render_queue(data, token):
             log(f"{target['name']}: обычная инициатива восстановлена"); persist_and_rerun()
 
 
-def render_area_selection(data,source,ability,target,prefix):
+def render_area_selection(data,source,ability,target,prefix,*,private_token=None):
     limit=ability_range(ability)
     st.caption(area_label(ability)+(' · от атакующего' if ability.get('area_shape')=='cone' else ' · дальность: '+(f'{limit:g} м' if limit is not None else 'не задана')))
     if st.session_state.get(prefix+'_anchor')!=target:
@@ -1020,7 +1032,7 @@ def render_area_selection(data,source,ability,target,prefix):
         center=st.session_state['_board_area']
     else:
         from kalista_interactive_map import tactical_map
-        center=tactical_map(data,source,prefix+'_canvas',center=[st.session_state[prefix+'_x'],st.session_state[prefix+'_y']],radius=ability.get('area_radius_m',0),mode='area',shape=ability.get('area_shape','circle'),cone_length=ability.get('cone_length_m',0),cone_angle=ability.get('cone_angle_deg',60))
+        center=tactical_map(data,source,prefix+'_canvas',center=[st.session_state[prefix+'_x'],st.session_state[prefix+'_y']],radius=ability.get('area_radius_m',0),mode='area',shape=ability.get('area_shape','circle'),cone_length=ability.get('cone_length_m',0),cone_angle=ability.get('cone_angle_deg',60),private_token=private_token)
     tokens=[]
     if st.session_state.get('_board_area_context')!=context:st.caption('Коснись центра взрыва или потяни его по полю.')
     problem=''
@@ -1128,7 +1140,7 @@ def render_battle_workstation(data,source,target_key,player_mode=False):
             backdrop=background(data)
             if backdrop:st.caption('Локация: '+backdrop['name'])
             if data.get('distance_mode')=='meters':
-                destination=tactical_map(data,source,'shared_map_'+source,center=center,radius=ability.get('area_radius_m',0) if area else 0,shape=ability.get('area_shape','circle') if area else 'circle',cone_length=ability.get('cone_length_m',0) if area else 0,cone_angle=ability.get('cone_angle_deg',60) if area else 60,mode='setup' if setup else 'move' if mode=='Перемещение' else 'area' if area else 'target',selected=selected,target=target,target_key=target_key,range_m=ability_range(ability) if ability and mode=='Атака' else None)
+                destination=tactical_map(data,source,'shared_map_'+source,center=center,radius=ability.get('area_radius_m',0) if area else 0,shape=ability.get('area_shape','circle') if area else 'circle',cone_length=ability.get('cone_length_m',0) if area else 0,cone_angle=ability.get('cone_angle_deg',60) if area else 60,mode='setup' if setup else 'move' if mode=='Перемещение' else 'area' if area else 'target',selected=selected,target=target,target_key=target_key,range_m=ability_range(ability) if ability and mode=='Атака' else None, private_token=source if player_mode else None)
                 target=st.session_state.get(target_key,target)
                 if area:
                     st.session_state['_board_area_context']=(source,ability['id'],data.get('map_revision',0),data.get('turn_serial',0))
@@ -1160,7 +1172,7 @@ def render_battle_workstation(data,source,target_key,player_mode=False):
                         from kalista_obstacles import blocking_wall
                         if blocking_wall(data,data['positions'][source],destination,'movement'):reasons.append('Путь перекрывает преграда')
                     if reasons:st.caption('Недоступно: '+'; '.join(reasons))
-                    if st.button('Сохранить расстановку' if setup else 'Переместиться',key='map_apply_'+source,type='primary',disabled=bool(reasons),use_container_width=True):
+                    if st.button('Сохранить расстановку' if setup else 'Переместиться',key='map_apply_'+source+(f':{data["turn_serial"]}' if player_mode and data["combat_active"] else ''),type='primary' ,disabled=bool(reasons),use_container_width=True):
                         try:
                             if setup:
                                 data['positions'][selected]=destination;data['map_revision']=data.get('map_revision',0)+1;invalidate_player_requests(data,'Расстановка изменилась; предложи действие заново');persist_and_rerun('Расстановка на карте')
@@ -1469,7 +1481,8 @@ def render_action_panel(data, source_token, victim_token, player_mode=False, sel
         st.session_state[target_key]=[t for t in st.session_state[target_key] if t in valid_tokens]
     area_center=None
     if data.get('distance_mode')=='meters' and is_area(action):
-        area_center,victims,area_problem=render_area_selection(data,source_token,action,victim_token,'action_area_'+aid)
+        area_center,victims,area_problem=render_area_selection(data,source_token,action,victim_token,'action_area_'+aid,
+                                                          private_token=source_token if player_mode else None)
     else:
         with st.expander('Несколько целей / изменить цели'):
             victims=st.multiselect('Цели',valid_tokens, default=initial if target_key not in st.session_state else None, format_func=lambda token: participant_label(data,token), key=target_key,placeholder='Выбери цели')
@@ -1523,7 +1536,10 @@ def render_action_panel(data, source_token, victim_token, player_mode=False, sel
         except ValueError as exc:reasons.append(str(exc));unavailable=True
     if area_center is not None and area_problem:reasons.append(area_problem);unavailable=True
     if reasons:st.caption('Недоступно: '+'; '.join(dict.fromkeys(reasons)))
-    if st.button('Применить действие',key=f'perform_{source_token}_{aid}',type='primary',disabled=unavailable,use_container_width=True):
+    action_key = f'perform_{source_token}_{aid}'
+    if player_mode and data["combat_active"]:
+        action_key += f':{data["turn_serial"]}'
+    if st.button('Применить действие',key=action_key,type='primary',disabled=unavailable,use_container_width=True):
         try:
             if player_mode:
                 submit_player_action(data,aid,victims,critical,area_center=area_center,token=source_token)
@@ -1614,39 +1630,42 @@ def access_config():
 
 
 def require_access():
-    config=access_config()
-    if not config.get('gm_password') or not config.get('player_password'):
-        st.error('Доступ не настроен. Запусти программу через локальный файл запуска, который создаёт ключи доступа.')
+    try:
+        registry = accounts(access_config())
+    except ValueError as exc:
+        st.error(str(exc))
         st.stop()
-    if st.session_state.get('_role') in ('gm','player'): return st.session_state['_role']
+    identity = st.session_state.get(SESSION_IDENTITY)
+    if isinstance(identity, Identity) and any(identity == entry[0] for entry in registry.values()):
+        st.session_state["_role"] = identity.role
+        return identity.role
+    if identity is not None:
+        st.session_state.clear()
     st.markdown(f"<div class='main-title'>{APP_TITLE}</div>", unsafe_allow_html=True)
-    st.caption('Ведущий и игрок входят с разными ключами.')
-    if time.time() < st.session_state.get('_login_after',0):
-        st.warning('Подожди несколько секунд перед следующей попыткой');st.stop()
-    with st.form('login'):
-        role=st.selectbox('Кто входит',['Ведущий','Игрок · Шеогарат'])
-        password=st.text_input('Ключ доступа',type='password')
-        if st.form_submit_button('Войти',type='primary'):
-            expected=config['gm_password' if role=='Ведущий' else 'player_password']
-            if hmac.compare_digest(password.encode(),str(expected).encode()):
-                st.session_state['_role']='gm' if role=='Ведущий' else 'player'
-                st.session_state.pop('_login_after',None)
-                st.session_state.pop('login',None);st.rerun()
-            else:
-                st.session_state['_login_after']=time.time()+3
-                st.error('Ключ не подходит')
+    if time.time() < st.session_state.get("_login_after", 0):
+        st.warning("Подожди несколько секунд перед следующей попыткой")
+        st.stop()
+    with st.form("login"):
+        login = st.selectbox("Кто входит", list(registry), key="account_login")
+        password = st.text_input("Ключ доступа", type="password", key="account_password")
+        if st.form_submit_button("Войти", type="primary"):
+            identity = authenticate(registry, login, password)
+            if identity is not None:
+                st.session_state.clear()
+                st.session_state[SESSION_IDENTITY] = identity
+                st.rerun()
+            st.session_state["_login_after"] = time.time() + 3
+            st.error("Ключ не подходит")
     st.stop()
 
 
 def submit_player_action(data, aid, victims, critical=False, destination=None, area_center=None, *, token="ally"):
     from kalista_direct import apply_player_action
     campaign_id = st.session_state['_active_campaign'].campaign_id
-    latest,revision,messages=campaign_write(
+    campaign_write(
         apply_player_action, data, aid, victims, destination, area_center, campaign_id=campaign_id, token=token,
+        controller_id=session_identity(st.session_state).controller_id,
     )
-    st.session_state['data']=latest
-    st.session_state['_committed_data']=deepcopy(latest)
-    st.session_state['_save_revision']=revision
     st.rerun()
 
 
@@ -1916,7 +1935,7 @@ def render_backups():
                 try:
                     campaign_write(restore_snapshot,name,st.session_state['_save_revision'],migrate_save)
                     for key in list(st.session_state):
-                        if key not in ('_role', '_active_campaign'):del st.session_state[key]
+                        if key not in ('_role', SESSION_IDENTITY, '_active_campaign'):del st.session_state[key]
                     st.rerun()
                 except (ValueError,OSError) as exc:st.error(str(exc))
         else:st.caption('Снимков пока нет')
@@ -1928,43 +1947,73 @@ def render_player():
     latest,revision=read_active_game()
     data = latest if latest is not None else migrate_save(DEFAULT)
     campaign_id = st.session_state['_active_campaign'].campaign_id
-    ally = campaign_companion(data, campaign_id=campaign_id)
-    public=public_player_state(data)
-    profile=ally.get('sheet_profile')
-    if st.session_state.get('player_section')!='Бой':
-        st.markdown("<div class='main-title'>"+escape(ally['name'])+'</div>',unsafe_allow_html=True)
-        st.caption('Игрок · '+(profile['race']+' · '+profile['class'] if profile else 'Союзник'))
-    if public['combat_active'] and st.session_state.get('player_section')!='Бой':
-        current=public['turn_order'][public['current_turn']] if public['turn_order'] else None
+    identity = session_identity(st.session_state)
+    controlled = controlled_tokens(data, identity)
+    previous = st.session_state.get("_controlled_tokens")
+    if previous is not None and previous != controlled:
+        for key in list(st.session_state):
+            if key not in (SESSION_IDENTITY, "_role", "_active_campaign", "player_section", "_edit_mode"):
+                del st.session_state[key]
+        st.session_state["_controlled_tokens"] = controlled
+        st.rerun()
+    st.session_state["_controlled_tokens"] = controlled
+    public = public_player_state(data)
+    section = st.session_state.get("player_section", "Обзор")
+    if section == "Сцена":
+        from kalista_map_library_ui import render_scene_map
+
+        render_scene_map(data)
+        if public["scene"]:
+            st.markdown(public["scene"])
+        else:
+            st.caption("Ведущий ещё не начал сцену")
+        return
+    if public["combat_active"] and section != "Бой":
+        current = get_current_actor(data)
         st.info(f"Раунд {public['round']} · Ход: {current['name'] if current else 'нет участников'}")
-    if not data['combat_active'] and data.get('last_battle_reward'):
-        reward=next((h for h in data['last_battle_reward']['heroes'] if h['token']=='ally'),None)
-        if reward:st.success(f"Последний бой: +{reward['xp']} XP уже начислено · уровень {reward['level_after']}")
-    section=st.session_state.get('player_section','Обзор')
-    if section=='Обзор':render_combatant_card(data,'ally','Твой персонаж',active=True)
-    elif section!='Бой':st.caption(section+' · HP '+str(ally['hp'])+'/'+str(ally['hp_max']))
-    if section=='Бой':
-        controlled = [token for token, key in character_bindings(data).items()
-                      if character_controller(data, key) == {"role": "player", "id": "player"}]
-        if not controlled:
-            st.info('Нет персонажей, назначенных этому контроллеру.')
-            return
-        token = controlled[0] if len(controlled) == 1 else st.selectbox(
-            'Кто действует', controlled, format_func=lambda value: participant(data, value)['name'],
-            key='player_controlled_token',
-        )
-        combatant = participant(data, token)
+    if not controlled:
+        st.info("Нет персонажей, назначенных этому контроллеру.")
+        if section == "Бой":
+            for fighter in public["fighters"]:
+                st.caption(f"{fighter['name']} · HP {fighter['hp']}/{fighter['hp_max']}")
+            render_recent_results(data)
+        return
+    token = next(iter(controlled)) if len(controlled) == 1 else st.selectbox(
+        "Кто действует" if section == "Бой" else "Мой персонаж", list(controlled),
+        format_func=lambda value: participant(data, value)["name"], key="player_controlled_token",
+    )
+    character_id = controlled[token]
+    require_character(data, identity, character_id)
+    combatant = participant(data, token)
+    profile = combatant.get("sheet_profile")
+    if section != "Бой":
+        st.markdown("<div class='main-title'>" + escape(combatant["name"]) + "</div>", unsafe_allow_html=True)
+        st.caption("Игрок · " + (profile["race"] + " · " + profile["class"] if profile else "Союзник"))
+        if not data["combat_active"] and data.get("last_battle_reward"):
+            reward = next((row for row in data["last_battle_reward"]["heroes"] if row["token"] == token), None)
+            if reward:
+                st.success(f"Последний бой: +{reward['xp']} XP уже начислено · уровень {reward['level_after']}")
+        if section == "Обзор":
+            render_combatant_card(data, token, "Твой персонаж", active=True)
+        else:
+            hp, maximum = hp_fields(combatant)
+            st.caption(f"{section} · HP {combatant[hp]}/{combatant[maximum]}")
+        if profile:
+            render_campaign_sheet(section, data, character_id=character_id)
+        return
+    if section == "Бой":
         actor=get_current_actor(data) if data['combat_active'] else None
         used=sum(x['source']==token and x.get('counts',True) for x in data.get('turn_actions',[]))
         with st.container(key='player_battle_hud'):
             st.caption(('Раунд '+str(data['round'])+' · ход: '+actor['name'] if actor else 'Бой не начат')+f" · Действия {max(0,2-used)}/2 · Перемещение "+('использовано' if combatant.get('movement_used') else 'доступно'))
         if data['combat_active']:
             own=bool(actor and actor_token(actor)==token)
-            if st.button('Конец моего хода',key='player_end_turn',disabled=not own,use_container_width=True):
+            if st.button('Конец моего хода',key=f'player_end_turn:{token}:{data["turn_serial"]}',disabled=not own,use_container_width=True):
                 try:
                     from kalista_direct import finish_player_turn
-                    latest,newrev=campaign_write(finish_player_turn, data, campaign_id=campaign_id, token=token)
-                    st.session_state['data']=latest;st.session_state['_committed_data']=deepcopy(latest);st.session_state['_save_revision']=newrev;st.rerun()
+                    campaign_write(finish_player_turn, data, campaign_id=campaign_id, token=token,
+                                   controller_id=identity.controller_id)
+                    st.rerun()
                 except (ValueError,OSError) as exc:st.error(str(exc))
         if not data['combat_active'] and data.get('last_battle_reward'):
             hero=next((x for x in data['last_battle_reward']['heroes'] if x['token']==token),None)
@@ -1972,22 +2021,12 @@ def render_player():
         target=render_battle_workstation(data,token,'player_battle_target',player_mode=True)
         with st.expander('Подробнее об участнике и цели'):
             render_combatant_card(data,token,'Твой персонаж',active=True)
-            render_combatant_card(data,target,'Цель')
+            render_combatant_card(data,target,'Цель', public=True)
         render_recent_results(data)
-    elif section=='Сцена':
-        from kalista_map_library_ui import render_scene_map
-        render_scene_map(data)
-        if public['scene']: st.markdown(public['scene'])
-        else: st.caption('Ведущий ещё не начал сцену')
-    elif character_controller(data, COMPANION_ID) == {"role": "player", "id": "player"}:
-        render_campaign_sheet(section, data, character_id=COMPANION_ID)
-    else:
-        st.info('Лист назначен другому контроллеру.')
-    if section=='Бой' and (combatant.get('sheet_profile') or {}).get('abilities'):
-        profile = combatant['sheet_profile']
-        with st.expander('Правила способностей'):st.write(readable_rules(profile['abilities']))
-    if section=='Бой':st.caption('Действия применяются сразу. Попадание в область проверяется по центру фигурки.')
-    elif section not in ('Сцена','Кубики'):st.caption('Изменения листа сохраняются кнопками в формах.')
+    if profile and profile.get("abilities"):
+        with st.expander("Правила способностей"):
+            st.write(readable_rules(profile["abilities"]))
+    st.caption("Действия применяются сразу. Попадание в область проверяется по центру фигурки.")
 
 
 @st.fragment(run_every='3s')
@@ -2109,7 +2148,7 @@ with st.sidebar:
                 if save(restored):
                     st.session_state.data = restored
                     for key in list(st.session_state):
-                        if key not in ("data", "_role", "_save_revision", "_active_campaign"): del st.session_state[key]
+                        if key not in ("data", "_role", SESSION_IDENTITY, "_save_revision", "_active_campaign"): del st.session_state[key]
                     persist_and_rerun()
             except (ValueError, TypeError, KeyError) as exc:
                 st.error(f"Импорт отменён: {exc}")
@@ -2119,7 +2158,7 @@ with st.sidebar:
             if save(restored):
                 st.session_state.data = restored
                 for key in list(st.session_state):
-                    if key not in ("data", "_role", "_save_revision", "_active_campaign"): del st.session_state[key]
+                    if key not in ("data", "_role", SESSION_IDENTITY, "_save_revision", "_active_campaign"): del st.session_state[key]
                 persist_and_rerun()
 
 if page == 'Управление кампаниями':

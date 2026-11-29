@@ -15,7 +15,7 @@ if not config.exists():
     config.chmod(0o600)
 
 credentials=tomllib.loads(config.read_text(encoding='utf-8'))['access']
-gm=credentials['gm_password'];player=credentials['player_password']
+gm=credentials['gm_password'];player=credentials.get('player_password', 'отключён')
 address='IP-компьютера'
 if sys.platform == 'darwin':
     for interface in ('en0','en1'):

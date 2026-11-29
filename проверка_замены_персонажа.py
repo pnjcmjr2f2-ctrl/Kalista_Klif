@@ -1,3 +1,4 @@
+from kalista_auth import Identity
 import json
 from copy import deepcopy
 from pathlib import Path
@@ -32,7 +33,7 @@ class CharacterReplacementTests(TestCase):
         self.selection.switch(self.selection.read(), self.campaign_id)
         app = AppTest.from_file(str(self.script))
         app.secrets["access"] = {"gm_password": "g", "player_password": "p"}
-        app.session_state["_role"] = "gm"
+        app.session_state["_identity"] = Identity("gm", "gm")
         app.session_state["_edit_mode"] = True
         app.session_state["page"] = page
         self.run_app(app)

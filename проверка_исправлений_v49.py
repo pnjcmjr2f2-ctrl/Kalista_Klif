@@ -1,3 +1,4 @@
+from kalista_auth import Identity
 from copy import deepcopy
 from unittest.mock import patch
 from pathlib import Path
@@ -31,7 +32,7 @@ snapshot=deepcopy((d['xp'],d['ally']['sheet_profile']['xp'],d['loot_batches']));
 with TemporaryDirectory() as folder:
  root=Path(folder);source=root/'kalista_app.py';source.write_text(Path(__file__).with_name('kalista_app.py').read_text());save=root/'kalista_save.json'
  d=fresh();e.recalc(d);d['ally']['hp']=1;save.write_text(json.dumps(d,ensure_ascii=False))
- app=AppTest.from_file(str(source),default_timeout=40);app.secrets['access']={'gm_password':'g','player_password':'p'};app.session_state['_role']='player';app.session_state['_edit_mode']=False;app.run();assert not app.exception
+ app=AppTest.from_file(str(source),default_timeout=40);app.secrets['access']={'gm_password':'g','player_password':'p'};app.session_state["_identity"]=Identity('player', 'player');app.session_state['_edit_mode']=False;app.run();assert not app.exception
  app.button(key='ps_long_rest').click().run();assert not app.exception
  actual=json.loads(save.read_text());assert e.participant(actual, 'ally')['hp']==e.participant(actual, 'ally')['hp_max']
 print('Reinforcement positions, repeated close counterattacks, final damage, XP/loot once, and player rest without editing: OK')

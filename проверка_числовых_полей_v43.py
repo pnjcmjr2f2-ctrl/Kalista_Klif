@@ -1,4 +1,5 @@
 """Regression: fractional ally attack must open in the GM participant editor."""
+from kalista_auth import Identity
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from copy import deepcopy
@@ -11,7 +12,7 @@ with TemporaryDirectory() as folder:
     d=e.migrate(deepcopy(e.DEFAULT));d['ally']=e.imported_friend();e.recalc(d);d=e.migrate(d)
     assert isinstance(d['ally']['sheet_profile']['attack'],float)
     d=e.migrate_save(d);save.write_text(json.dumps(d,ensure_ascii=False))
-    app=AppTest.from_file(str(source),default_timeout=30);app.secrets['access']={'gm_password':'g','player_password':'p'};app.session_state['_role']='gm';app.session_state['_edit_mode']=True;app.run()
+    app=AppTest.from_file(str(source),default_timeout=30);app.secrets['access']={'gm_password':'g','player_password':'p'};app.session_state["_identity"]=Identity('gm', 'gm');app.session_state['_edit_mode']=True;app.run()
     for page in ('Отряд','Характеристики','Бой'):
         app.radio(key='page').set_value(page).run();assert not app.exception,(page,app.exception)
         if page=='Отряд':
