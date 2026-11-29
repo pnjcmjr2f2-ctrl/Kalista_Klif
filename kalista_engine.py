@@ -164,24 +164,29 @@ def recalc_equip(d):
     d["resists"] = {e: max(0, min(95, base_r[e] + resists[e] + d.get("resist_adjustments", {}).get(e, 0))) for e in ELEMENTS}
 
 
-def recalc(d):
-    if d.get("xp_curve_version")==1:advance_levels(d)
-    if "equipment" in d: recalc_equip(d)
-    for item in d.get("equipment_reserve",[]):ensure_growth(item,"player",d["level"],True)
-    intel=total_stat(d,"Интеллект"); wis=total_stat(d,"Мудрость"); cha=total_stat(d,"Харизма")
-    spi=total_stat(d,"Дух"); end=total_stat(d,"Выносливость"); agi=total_stat(d,"Ловкость")
-    d["mana_max"]=intel*10
-    d["hp_max"]=d["level"]*20 + end*10
+def recalc_kalista(character):
+    """Update Kalista’s personal progression, gear and derived stats in place."""
+    if character.get("xp_curve_version")==1:advance_levels(character)
+    if "equipment" in character: recalc_equip(character)
+    for item in character.get("equipment_reserve",[]):ensure_growth(item,"player",character["level"],True)
+    intel=total_stat(character,"Интеллект"); wis=total_stat(character,"Мудрость"); cha=total_stat(character,"Харизма")
+    spi=total_stat(character,"Дух"); end=total_stat(character,"Выносливость"); agi=total_stat(character,"Ловкость")
+    character["mana_max"]=intel*10
+    character["hp_max"]=character["level"]*20 + end*10
     # Removing gear can lower maxima; preserve spent resources, clamp excess only.
-    d["hp_current"]=min(d["hp_current"],d["hp_max"])
-    d["mana_current"]=min(d["mana_current"],d["mana_max"])
-    d["spell_power"]=max(0,(intel/5+d.get("equip_spell_power",0))/100)
-    d["mana_regen"]=round(spi*0.5)
-    d["initiative"]=round(agi/2 + wis/4)
-    d["control_resist"]=min(0.9, wis/4/100)
-    d["evasion_chance"]=min(.5,max(0,agi*.005))
-    d["ritual_bonus"]=wis/5/100
-    d["fear_power"]=cha/3/100
+    character["hp_current"]=min(character["hp_current"],character["hp_max"])
+    character["mana_current"]=min(character["mana_current"],character["mana_max"])
+    character["spell_power"]=max(0,(intel/5+character.get("equip_spell_power",0))/100)
+    character["mana_regen"]=round(spi*0.5)
+    character["initiative"]=round(agi/2 + wis/4)
+    character["control_resist"]=min(0.9, wis/4/100)
+    character["evasion_chance"]=min(.5,max(0,agi*.005))
+    character["ritual_bonus"]=wis/5/100
+    character["fear_power"]=cha/3/100
+
+
+def recalc(d):
+    recalc_kalista(d)
     if "ally" in d and "spells" in d:
         from kalista_skills import initialize
         initialize(d)
@@ -1984,4 +1989,4 @@ def resolve_player_request(data,request_id,accept):
     return messages
 
 
-__all__ = ['effective_item','RARITIES','rarity_label','rarity_badge','register_enemy','xp_needed','MAX_LEVEL','visible_battle_participants','reach_label','ranged_miss_chance','kalista_dot_damage','distance_between','evasion_chance','check_reach','warrior_actions','movement_actions','fill_warrior_equipment','shadow_shield_amount', 'outgoing_damage', 'roll_spell_effects', 'spell_damage_preview', 'spell_damage_apply', 'invalidate_player_requests', 'set_manual_turn', 'preview_action', 'action_damage_factor', 'ELEMENTS', 'DEFAULT', 'absorb', 'real_dmg', 'total_stat', 'recalc_equip', 'recalc', 'gen_enemy', 'merge_defaults', 'validate_tree', 'migrate', 'spell_raw', 'EFFECT_KINDS', 'DAMAGE_TYPES', 'nonnegative_int', 'hp_fields', 'participant', 'participants', 'participant_label', 'validate_effect', 'add_effect', 'effective_defense', 'damage_preview', 'apply_damage', 'apply_healing', 'restore_mana', 'observe_mana_reserve', 'tick_mana_regeneration', 'damage_message', 'tick_periodic', 'tick_round_effects', 'actor_target', 'activate_shadow_invisibility', 'activate_shadow_resistance', 'begin_actor_turn', 'finish_round', 'advance_turn', 'spell_action', 'cast_spell', 'build_turn_order', 'refresh_turn_order', 'get_current_actor', 'validate_item_use', 'use_item', 'actor_token', 'set_initiative', 'move_in_queue', 'exclude_from_queue', 'return_to_queue', 'add_history', 'special_availability', 'activate_special', 'effective_crit_chance', 'start_combat', 'end_combat', 'spell_bonuses', 'exclude_from_queue_after_delete', 'combatant_heal', 'SHEOGARATH_REFERENCE', 'imported_friend', 'scene_record', 'npc_record', 'validate_campaign', 'create_scene', 'create_npc', 'activate_scene', 'update_scene', 'update_npc', 'delete_scene', 'delete_npc', 'npc_battle_token', 'add_npc_to_battle', 'scene_player_text', 'combat_side', 'default_opponent', 'action_template', 'friend_actions', 'validate_action_state', 'action_amount', 'check_action_limit', 'record_turn_action', 'perform_action', 'effect_lifetime', 'public_player_state', 'resolve_player_request']
+__all__ = ['effective_item','RARITIES','rarity_label','rarity_badge','register_enemy','xp_needed','MAX_LEVEL','visible_battle_participants','reach_label','ranged_miss_chance','kalista_dot_damage','distance_between','evasion_chance','check_reach','warrior_actions','movement_actions','fill_warrior_equipment','shadow_shield_amount', 'outgoing_damage', 'roll_spell_effects', 'spell_damage_preview', 'spell_damage_apply', 'invalidate_player_requests', 'set_manual_turn', 'preview_action', 'action_damage_factor', 'ELEMENTS', 'DEFAULT', 'absorb', 'real_dmg', 'total_stat', 'recalc_equip', 'recalc_kalista', 'recalc', 'gen_enemy', 'merge_defaults', 'validate_tree', 'migrate', 'spell_raw', 'EFFECT_KINDS', 'DAMAGE_TYPES', 'nonnegative_int', 'hp_fields', 'participant', 'participants', 'participant_label', 'validate_effect', 'add_effect', 'effective_defense', 'damage_preview', 'apply_damage', 'apply_healing', 'restore_mana', 'observe_mana_reserve', 'tick_mana_regeneration', 'damage_message', 'tick_periodic', 'tick_round_effects', 'actor_target', 'activate_shadow_invisibility', 'activate_shadow_resistance', 'begin_actor_turn', 'finish_round', 'advance_turn', 'spell_action', 'cast_spell', 'build_turn_order', 'refresh_turn_order', 'get_current_actor', 'validate_item_use', 'use_item', 'actor_token', 'set_initiative', 'move_in_queue', 'exclude_from_queue', 'return_to_queue', 'add_history', 'special_availability', 'activate_special', 'effective_crit_chance', 'start_combat', 'end_combat', 'spell_bonuses', 'exclude_from_queue_after_delete', 'combatant_heal', 'SHEOGARATH_REFERENCE', 'imported_friend', 'scene_record', 'npc_record', 'validate_campaign', 'create_scene', 'create_npc', 'activate_scene', 'update_scene', 'update_npc', 'delete_scene', 'delete_npc', 'npc_battle_token', 'add_npc_to_battle', 'scene_player_text', 'combat_side', 'default_opponent', 'action_template', 'friend_actions', 'validate_action_state', 'action_amount', 'check_action_limit', 'record_turn_action', 'perform_action', 'effect_lifetime', 'public_player_state', 'resolve_player_request']
