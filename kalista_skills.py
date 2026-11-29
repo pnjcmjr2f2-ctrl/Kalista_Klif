@@ -44,6 +44,10 @@ def sync_actor(actor,items):
     actor['skill_points']=level(actor)//4-used
     for key,item in items:item['skill_rank']=ledger.get(key,1)
 
+def initialize_actor(actor):
+    sync_actor(actor, _entries("ally", actor))
+
+
 def initialize(data, *, campaign_id=None):
     from kalista_engine import participant
 

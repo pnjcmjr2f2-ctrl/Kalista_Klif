@@ -25,7 +25,10 @@ from kalista_campaigns import (
     DESCRIPTION_LIMIT, NAME_LIMIT, CampaignChanged, CampaignInfo, CampaignSelection,
     campaign_catalog, create_named_campaign,
 )
-from kalista_characters import COMPANION_ID, campaign_companion, character_bindings, character_controller
+from kalista_characters import (
+    COMPANION_ID, HERO_ID, assign_controller, campaign_companion, character_bindings,
+    character_controller, get_character, list_characters, register_character,
+)
 from kalista_storage import (
     StaleState, create_snapshot, list_snapshots, load_current_state,
     restore_snapshot, undo_entries, write_state,
@@ -53,7 +56,10 @@ from kalista_engine import (
 from kalista_theme import THEME
 from kalista_text import readable_rules
 from kalista_battle_readout import effect_label,render_recent_results
-from kalista_player_ui import render_section as render_player_sheet_section, SECTIONS as PLAYER_SECTIONS
+from kalista_player_ui import (
+    render_section as render_player_sheet_section, clear_character_widgets, retain_sheet_widgets,
+    SECTIONS as PLAYER_SECTIONS,
+)
 
 PROJECT_DIR = Path(__file__).resolve().parent
 CAMPAIGNS = CampaignSelection(PROJECT_DIR / "kalista_save.json", PROJECT_DIR / "campaigns")
@@ -119,9 +125,9 @@ def campaign_write(operation, *args, **kwargs):
         return operation(path, *args, **kwargs)
 
 
-def render_campaign_sheet(section, data):
+def render_campaign_sheet(section, data, *, character_id=COMPANION_ID, draft=False):
     with campaign_operation() as path:
-        render_player_sheet_section(section, data, path.parent)
+        render_player_sheet_section(section, data, path.parent, character_id=character_id, draft=draft)
 
 
 def read_active_game():
@@ -628,7 +634,152 @@ def render_stat_grid(values, elements=False):
     st.markdown(f'<div class="stat-grid{ " elements" if elements else ""}">{tiles}</div>', unsafe_allow_html=True)
 
 
+def roster_controllers(data):
+    return list(dict.fromkeys(
+        (assignment["role"], assignment["id"])
+        for character in list_characters(data)
+        for assignment in [character_controller(data, character.character_id)]
+    ))
+
+
+def controller_label(controller):
+    role, identity = controller
+    return f"{'Ведущий' if role == 'gm' else 'Игрок'} · {identity}"
+
+
+def render_character_creator(data):
+    from kalista_player_model import STATS, create_character_sheet
+
+    key = f'_character_creation:{st.session_state["_active_campaign"].campaign_id}'
+    draft = st.session_state.get(key)
+    if draft is None:
+        if data["combat_active"]:
+            st.info("Создание персонажа доступно после завершения боя.")
+            return
+        with st.form(key + ":identity"):
+            identity, attributes = st.tabs(["Личность", "Характеристики и ресурсы"])
+            with identity:
+                name = st.text_input("Имя нового персонажа", key=key + ":name")
+                race = st.text_input("Раса")
+                klass = st.text_input("Класс")
+                portrait = st.text_input("URL портрета")
+                biography = st.text_area("Биография")
+            with attributes:
+                level = st.number_input("Уровень", min_value=1, max_value=MAX_LEVEL)
+                xp = st.number_input("Опыт", min_value=0)
+                points = st.number_input("Свободные очки", min_value=0)
+                cols = st.columns(3)
+                stats = {stat: cols[i % 3].number_input(stat, min_value=0, value=0)
+                         for i, stat in enumerate(STATS)}
+                mana = st.number_input("Максимум маны", min_value=0)
+                with st.expander("Поправки к расчётным параметрам"):
+                    fields = {"hp": "HP", "armor": "Броня", "attack": "Атака",
+                              "critical_damage": "Критический урон", "critical_chance": "Шанс крита"}
+                    adjustments = {field: st.number_input(label, value=0.0)
+                                   for field, label in fields.items()}
+                    resists = {element: st.number_input("Сопротивление · " + element, value=0)
+                               for element in ELEMENTS}
+            if st.form_submit_button("Подготовить черновик"):
+                try:
+                    actor = create_character_sheet(
+                        name, race=race, klass=klass, portrait_url=portrait, biography=biography,
+                        level=level, xp=xp, free_points=points, base_stats=stats, mana_max=mana,
+                        formula_adjustments=adjustments, resist_adjustments=resists,
+                    )
+                    character_id = uuid4().hex
+                    token = f"character:{uuid4().hex}"
+                    preview = deepcopy(data)
+                    register_character(preview, character_id, actor, combat_token=token, controller_role="gm")
+                    st.session_state[key] = (character_id, token, preview)
+                    st.rerun()
+                except (ValueError, TypeError, KeyError) as exc:
+                    st.error(str(exc))
+        return
+
+    character_id, token, preview = draft
+    widget_prefix = f"sheet:{st.session_state['_active_campaign'].campaign_id}:{character_id}:"
+    actor = participant(preview, token)
+    st.subheader("Черновик · " + actor["name"])
+    st.caption("Сохраните изменения в каждой форме черновика перед подтверждением регистрации.")
+    section = st.selectbox("Раздел черновика", (
+        "Обзор", "Биография", "Характеристики", "Заклинания и способности",
+        "Снаряжение", "Инвентарь", "Квесты", "Заметки",
+    ), key=key + ":section")
+    render_campaign_sheet(section, preview, character_id=character_id, draft=True)
+    controller = st.selectbox("Назначение управления", roster_controllers(data),
+                              format_func=controller_label, key=key + ":controller")
+    st.caption(f"Предпросмотр · {actor['name']} · HP {actor['hp']}/{actor['hp_max']}"
+               f" · MP {actor.get('mana_current', 0)}/{actor.get('mana_max', 0)}"
+               f" · способностей: {len(actor['actions'])}")
+    if st.button("Создать персонажа", key=key + ":confirm", disabled=data["combat_active"], type="primary"):
+        try:
+            candidate = deepcopy(data)
+            register_character(candidate, character_id, actor, combat_token=token,
+                               controller_role=controller[0], controller_id=controller[1])
+            label = f"Создан персонаж: {actor['name']}"
+            log(label, data=candidate)
+            if commit_current(label, retain_draft=True, candidate=candidate):
+                del st.session_state[key]
+                clear_character_widgets(widget_prefix)
+                st.session_state["_party_selected_id"] = character_id
+                st.rerun()
+        except (ValueError, TypeError, KeyError) as exc:
+            st.error(str(exc))
+    if st.button("Отбросить черновик", key=key + ":discard"):
+        del st.session_state[key]
+        clear_character_widgets(widget_prefix)
+        st.rerun()
+
+
+def render_roster(data):
+    """Return the selected ID after handling roster management."""
+    characters = list_characters(data)
+    ids = [entry.character_id for entry in characters]
+    names = {entry.character_id: entry.name for entry in characters}
+    if st.toggle("Новый персонаж", key="party_create"):
+        render_character_creator(data)
+        st.stop()
+    if "_party_selected_id" in st.session_state:
+        st.session_state["party_character"] = st.session_state.pop("_party_selected_id")
+    character_id = st.selectbox("Персонаж кампании", [COMPANION_ID] + [key for key in ids if key != COMPANION_ID],
+                                format_func=names.__getitem__, key="party_character")
+    assignment = character_controller(data, character_id)
+    current = (assignment["role"], assignment["id"])
+    options = roster_controllers(data)
+    prefix = f'party_controller:{st.session_state["_active_campaign"].campaign_id}:{character_id}'
+    with st.form(prefix):
+        controller = st.selectbox("Контроллер", options, index=options.index(current),
+                                  format_func=controller_label, key=prefix + ":choice")
+        if st.form_submit_button("Назначить контроллера"):
+            candidate = deepcopy(data)
+            assign_controller(candidate, character_id, *controller)
+            label = f"Изменён контроллер: {names[character_id]}"
+            log(label, data=candidate)
+            if commit_current(label, retain_draft=True, candidate=candidate):
+                st.rerun()
+    return character_id
+
+
 def render_party(data):
+    if st.session_state.get("_role") != "gm":
+        return
+    retain_sheet_widgets()
+    if st.session_state.get("_party_selected_id"):
+        st.session_state["party_create"] = False
+    character_id = render_roster(data)
+    if character_id == HERO_ID:
+        render_combatant_card(data, "player", "Калиста", active=True)
+        for column, section in zip(st.columns(4), ("Обзор", "Характеристики", "Экипировка", "Заклинания")):
+            column.button(section, key=f"party_hero_page:{section}",
+                          on_click=st.session_state.__setitem__, args=("page", section))
+        return
+    if character_id != COMPANION_ID:
+        token = get_character(data, character_id).combat_token
+        render_combatant_card(data, token, "Персонаж кампании", active=True)
+        selected = st.selectbox("Раздел листа", [section for section in PLAYER_SECTIONS if section not in ("Бой", "Сцена")],
+                                key=f'party_sheet_section:{st.session_state["_active_campaign"].campaign_id}:{character_id}')
+        render_campaign_sheet(selected, data, character_id=character_id)
+        return
     if not editing():
         render_combatant_card(data,'ally','Персонаж игрока',active=True)
         selected=st.selectbox('Раздел листа',[x for x in PLAYER_SECTIONS if x not in ('Бой','Сцена')],key='party_sheet_section')
@@ -1829,7 +1980,7 @@ def render_player():
         if public['scene']: st.markdown(public['scene'])
         else: st.caption('Ведущий ещё не начал сцену')
     elif character_controller(data, COMPANION_ID) == {"role": "player", "id": "player"}:
-        render_campaign_sheet(section, data)
+        render_campaign_sheet(section, data, character_id=COMPANION_ID)
     else:
         st.info('Лист назначен другому контроллеру.')
     if section=='Бой' and (combatant.get('sheet_profile') or {}).get('abilities'):

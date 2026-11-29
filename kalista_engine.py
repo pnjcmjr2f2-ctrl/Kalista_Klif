@@ -1911,7 +1911,7 @@ def validate_action_state(data):
     if not isinstance(data['player_requests'],list): raise ValueError('Повреждены предложения игрока')
     request_ids=set()
     for request in data['player_requests']:
-        validate_tree(request,dict(id='',action_id='',action_name='',victims=[''],critical=False,turn_serial=0,status='',message=''))
+        validate_tree(request,dict(id='',action_id='',action_name='',victims=[''],critical=False,turn_serial=0,status='',message='',source=''))
         if not {'id','action_id','action_name','victims','critical','turn_serial','status','message'} <= request.keys(): raise ValueError('Неполное предложение игрока')
         if request['status'] not in ('pending','accepted','rejected') or request['id'] in request_ids: raise ValueError('Неверное предложение игрока')
         for key in ('destination','area_center'):
@@ -1942,44 +1942,50 @@ def validate_action_state(data):
             target['actions'] += [a for a in movement_actions() if a['rule'] not in existing]
             if data.get('distance_mode')=='meters' and 'move_point' not in existing:
                 target['actions'].append(action_template('Перемещение на карте',kind='note',rule='move_point',reach='Любая',description='До 30 м за одно перемещение.'))
-        ids = set()
-        for action in target['actions']:
-            action.setdefault('effect_chance',100)
-            if isinstance(action['effect_chance'],bool) or not isinstance(action['effect_chance'],(int,float)) or not math.isfinite(action['effect_chance']) or not 0<=action['effect_chance']<=100:raise ValueError('Шанс эффекта должен быть от 0 до 100%')
-            for field in ('mana_cost','charges_max','charges_left'): action.setdefault(field,0)
-            for field in ('armor_penetration','extra_dice_count','extra_dice_sides'): action.setdefault(field,0)
-            action.setdefault('reach','Ближняя' if action['damage_type']=='Физический' else 'Дальняя')
-            if action.get('rule')=='move_far':action['description']='Отойти от выбранной цели на 30 м.' if data.get('distance_mode')=='meters' else 'Отойти от всех участников рядом. Одно перемещение за ход, без расхода действий.'
-            action.setdefault('area_shape','circle')
-            action.setdefault('cone_length_m',0.)
-            action.setdefault('cone_angle_deg',60.)
-            action.setdefault('area_radius_m',0)
-            action.setdefault('range_m',None)
-            if action['range_m']==0:action['range_m']=None
-            action.setdefault('multiplier',1.0)
-            if action['reach'] not in ('Ближняя','Дальняя','Любая'):raise ValueError('Неверная дальность атаки')
-            if not isinstance(action['multiplier'],(int,float)) or not math.isfinite(action['multiplier']) or action['multiplier']<=0:raise ValueError('Неверный множитель урона')
-            if action.get('rule','') not in ('','eye','stance','move_close','move_far','move_point'):raise ValueError('Неизвестное правило способности')
-            from kalista_statuses import validate_proc
-            validate_proc(action)
-            validate_ability(action)
-            action.setdefault('reaction',False)
-            if not isinstance(action['reaction'],bool): raise ValueError('Неверный признак реакции')
-            validate_tree(action, action_template(''))
-            if not action_template('').keys() <= action.keys(): raise ValueError('Неполные данные действия')
-            if not action['name'].strip() or not action['id'] or action['id'] in ids: raise ValueError('Неверное название или ID действия')
-            ids.add(action['id'])
-            if action['kind'] not in ('damage','heal','shield','note'): raise ValueError('Неизвестное действие')
-            if action['damage_type'] not in DAMAGE_TYPES: raise ValueError('Неизвестный тип урона действия')
-            for field in ('amount','cooldown','cooldown_left','duration','max_stacks','mana_cost','charges_max','charges_left'): nonnegative_int(action[field], field)
-            if action['charges_left']>action['charges_max']: raise ValueError('Осталось больше зарядов, чем максимум')
-            for field in ('armor_penetration','extra_dice_count','extra_dice_sides'): nonnegative_int(action[field],field)
-            if action['extra_dice_count']>10 or action['extra_dice_sides']>1000: raise ValueError('Слишком большой бросок')
-            if action['extra_dice_count'] and action['extra_dice_sides']<2: raise ValueError('Кубику нужно минимум 2 грани')
-            if not 1 <= action['hits'] <= 10 or isinstance(action['hits'], bool): raise ValueError('Нужно от 1 до 10 попаданий')
-            if not 1 <= action['max_stacks'] <= 20: raise ValueError('Нужно от 1 до 20 стаков')
-            validate_effect(dict(kind=action['effect_kind'], name=action['name'], value=action['effect_value'],
-                                 duration=action['duration'] or None, element=action['effect_element']))
+        validate_character_actions(target['actions'], distance_mode=data.get('distance_mode'))
+
+
+def validate_character_actions(actions, *, distance_mode=None):
+    if not isinstance(actions, list) or any(not isinstance(action, dict) for action in actions):
+        raise ValueError('Действия должны быть списком записей')
+    ids = set()
+    for action in actions:
+        action.setdefault('effect_chance',100)
+        if isinstance(action['effect_chance'],bool) or not isinstance(action['effect_chance'],(int,float)) or not math.isfinite(action['effect_chance']) or not 0<=action['effect_chance']<=100:raise ValueError('Шанс эффекта должен быть от 0 до 100%')
+        for field in ('mana_cost','charges_max','charges_left'): action.setdefault(field,0)
+        for field in ('armor_penetration','extra_dice_count','extra_dice_sides'): action.setdefault(field,0)
+        action.setdefault('reach','Ближняя' if action['damage_type']=='Физический' else 'Дальняя')
+        if action.get('rule')=='move_far':action['description']='Отойти от выбранной цели на 30 м.' if distance_mode=='meters' else 'Отойти от всех участников рядом. Одно перемещение за ход, без расхода действий.'
+        action.setdefault('area_shape','circle')
+        action.setdefault('cone_length_m',0.)
+        action.setdefault('cone_angle_deg',60.)
+        action.setdefault('area_radius_m',0)
+        action.setdefault('range_m',None)
+        if action['range_m']==0:action['range_m']=None
+        action.setdefault('multiplier',1.0)
+        if action['reach'] not in ('Ближняя','Дальняя','Любая'):raise ValueError('Неверная дальность атаки')
+        if not isinstance(action['multiplier'],(int,float)) or not math.isfinite(action['multiplier']) or action['multiplier']<=0:raise ValueError('Неверный множитель урона')
+        if action.get('rule','') not in ('','eye','stance','move_close','move_far','move_point'):raise ValueError('Неизвестное правило способности')
+        from kalista_statuses import validate_proc
+        validate_proc(action)
+        validate_ability(action)
+        action.setdefault('reaction',False)
+        if not isinstance(action['reaction'],bool): raise ValueError('Неверный признак реакции')
+        validate_tree(action, action_template(''))
+        if not action_template('').keys() <= action.keys(): raise ValueError('Неполные данные действия')
+        if not action['name'].strip() or not action['id'] or action['id'] in ids: raise ValueError('Неверное название или ID действия')
+        ids.add(action['id'])
+        if action['kind'] not in ('damage','heal','shield','note'): raise ValueError('Неизвестное действие')
+        if action['damage_type'] not in DAMAGE_TYPES: raise ValueError('Неизвестный тип урона действия')
+        for field in ('amount','cooldown','cooldown_left','duration','max_stacks','mana_cost','charges_max','charges_left'): nonnegative_int(action[field], field)
+        if action['charges_left']>action['charges_max']: raise ValueError('Осталось больше зарядов, чем максимум')
+        for field in ('armor_penetration','extra_dice_count','extra_dice_sides'): nonnegative_int(action[field],field)
+        if action['extra_dice_count']>10 or action['extra_dice_sides']>1000: raise ValueError('Слишком большой бросок')
+        if action['extra_dice_count'] and action['extra_dice_sides']<2: raise ValueError('Кубику нужно минимум 2 грани')
+        if not 1 <= action['hits'] <= 10 or isinstance(action['hits'], bool): raise ValueError('Нужно от 1 до 10 попаданий')
+        if not 1 <= action['max_stacks'] <= 20: raise ValueError('Нужно от 1 до 20 стаков')
+        validate_effect(dict(kind=action['effect_kind'], name=action['name'], value=action['effect_value'],
+                             duration=action['duration'] or None, element=action['effect_element']))
 
 
 def action_amount(source, action, critical=False):
@@ -2225,9 +2231,14 @@ def resolve_player_request(data,request_id,accept):
         request.update(status='rejected',message='Ведущий отклонил действие');return ['Предложение игрока отклонено']
     if request.get('map_revision',data.get('map_revision',0))!=data.get('map_revision',0):raise ValueError('Карта изменилась; предложи действие заново')
     if request['turn_serial']!=data['turn_serial']: raise ValueError('Предложение относится к прошедшему ходу')
-    action=next((a for a in participant(data, 'ally')['actions'] if a['id']==request['action_id']),None)
-    if data['combat_active'] and actor_token(get_current_actor(data))!='ally' and not (action or {}).get('reaction'): raise ValueError('Сейчас ход другого участника')
-    messages=perform_action(data,'ally',request['action_id'],request['victims'],False,reaction=False,destination=request.get('destination'),area_center=request.get('area_center'))
+    from kalista_characters import character_bindings
+
+    token = request.get("source", "ally")
+    if token not in character_bindings(data):
+        raise ValueError("Персонаж больше не зарегистрирован")
+    action=next((a for a in participant(data, token)['actions'] if a['id']==request['action_id']),None)
+    if data['combat_active'] and (not get_current_actor(data) or actor_token(get_current_actor(data))!=token) and not (action or {}).get('reaction'): raise ValueError('Сейчас ход другого участника')
+    messages=perform_action(data,token,request['action_id'],request['victims'],False,reaction=False,destination=request.get('destination'),area_center=request.get('area_center'))
     request=next(r for r in data['player_requests'] if r['id']==request_id)
     request.update(status='accepted',message='Действие применено')
     return messages
