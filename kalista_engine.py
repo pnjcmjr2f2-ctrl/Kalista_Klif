@@ -818,6 +818,37 @@ def actor_target(data, actor):
         return None
 
 
+def activate_pepel(data):
+    caster = participant(data, "player")
+    if caster["pepel"] < 5:
+        raise ValueError("Для усиления огня нужно 5 Пепла")
+    caster["pepel"] = 0
+    caster["pepel_empower"] = True
+    return "Пепел: следующее огненное заклинание игнорирует 30% сопротивления"
+
+
+def rest_kalista(data):
+    caster = participant(data, "player")
+    caster["hp_current"] = caster["hp_max"]
+    caster["mana_current"] = caster["mana_max"]
+    caster["mana_reserve_ticks"] = 0
+    caster["mana_reserve_armed"] = True
+    caster["ten_invis_turn_starts_left"] = 0
+    caster["pepel"] = caster["ten"] = caster["ten_resist_boost"] = 0
+    for flag in ("soul_flame_boost", "crit_boost_active", "pepel_empower", "ten_invis"):
+        caster[flag] = False
+    caster["effects"] = []
+    caster["dots"] = []
+    caster["status_effects"] = []
+    for passive in caster["passives"].values():
+        if passive.get("type") == "special":
+            passive["used"] = False
+    for spell in caster["spells"]:
+        spell["cd_left"] = 0
+    if data["combat_active"]:
+        refresh_turn_order(data)
+
+
 def activate_shadow_invisibility(data):
     """Ход активации — первый; заканчиваем на втором следующем начале хода."""
     caster = participant(data, "player")
@@ -1996,7 +2027,8 @@ def public_player_state(data):
     # Whitelist public fields; never render the GM save, notes or hidden NPC records.
     result={key:deepcopy(data[key]) for key in ('combat_active','round','current_turn','turn_order','turn_serial','turn_actions')}
     result['ally']=deepcopy(data['ally'])
-    result['hero']={key:deepcopy(data.get(key)) for key in ('name','hp_current','hp_max','mana_current','mana_max')}
+    caster = participant(data, 'player')
+    result['hero']={key:deepcopy(caster.get(key)) for key in ('name','hp_current','hp_max','mana_current','mana_max')}
     result['fighters']=[{'token':token,'name':target['name'],'hp':target[hp_fields(target)[0]],'hp_max':target[hp_fields(target)[1]],'side':combat_side(data,token)} for token,target in participants(data)]
     scene=scene_record(data,data['active_scene_id'])
     result['scene']=scene_player_text(data,scene['id']) if scene else ''
@@ -2034,4 +2066,4 @@ def resolve_player_request(data,request_id,accept):
     return messages
 
 
-__all__ = ['effective_item','RARITIES','rarity_label','rarity_badge','register_enemy','xp_needed','MAX_LEVEL','visible_battle_participants','reach_label','ranged_miss_chance','kalista_dot_damage','distance_between','evasion_chance','check_reach','warrior_actions','movement_actions','fill_warrior_equipment','shadow_shield_amount', 'outgoing_damage', 'roll_spell_effects', 'spell_damage_preview', 'spell_damage_apply', 'invalidate_player_requests', 'set_manual_turn', 'preview_action', 'action_damage_factor', 'ELEMENTS', 'DEFAULT', 'absorb', 'real_dmg', 'total_stat', 'recalc_equip', 'recalc_kalista', 'recalc', 'gen_enemy', 'merge_defaults', 'validate_tree', 'migrate', 'spell_raw', 'EFFECT_KINDS', 'DAMAGE_TYPES', 'nonnegative_int', 'hp_fields', 'participant', 'participants', 'participant_label', 'validate_effect', 'add_effect', 'effective_defense', 'damage_preview', 'apply_damage', 'apply_healing', 'restore_mana', 'observe_mana_reserve', 'tick_mana_regeneration', 'damage_message', 'tick_periodic', 'tick_round_effects', 'actor_target', 'activate_shadow_invisibility', 'activate_shadow_resistance', 'begin_actor_turn', 'finish_round', 'advance_turn', 'spell_action', 'cast_spell', 'build_turn_order', 'refresh_turn_order', 'get_current_actor', 'validate_item_use', 'use_item', 'actor_token', 'set_initiative', 'move_in_queue', 'exclude_from_queue', 'return_to_queue', 'add_history', 'special_availability', 'activate_special', 'effective_crit_chance', 'start_combat', 'end_combat', 'spell_bonuses', 'exclude_from_queue_after_delete', 'combatant_heal', 'SHEOGARATH_REFERENCE', 'imported_friend', 'scene_record', 'npc_record', 'validate_campaign', 'create_scene', 'create_npc', 'activate_scene', 'update_scene', 'update_npc', 'delete_scene', 'delete_npc', 'npc_battle_token', 'add_npc_to_battle', 'scene_player_text', 'combat_side', 'default_opponent', 'action_template', 'friend_actions', 'validate_action_state', 'action_amount', 'check_action_limit', 'record_turn_action', 'perform_action', 'effect_lifetime', 'public_player_state', 'resolve_player_request']
+__all__ = ['effective_item','RARITIES','rarity_label','rarity_badge','register_enemy','xp_needed','MAX_LEVEL','visible_battle_participants','reach_label','ranged_miss_chance','kalista_dot_damage','distance_between','evasion_chance','check_reach','warrior_actions','movement_actions','fill_warrior_equipment','shadow_shield_amount', 'outgoing_damage', 'roll_spell_effects', 'spell_damage_preview', 'spell_damage_apply', 'invalidate_player_requests', 'set_manual_turn', 'preview_action', 'action_damage_factor', 'ELEMENTS', 'DEFAULT', 'absorb', 'real_dmg', 'total_stat', 'recalc_equip', 'recalc_kalista', 'recalc', 'gen_enemy', 'merge_defaults', 'validate_tree', 'migrate', 'spell_raw', 'EFFECT_KINDS', 'DAMAGE_TYPES', 'nonnegative_int', 'hp_fields', 'participant', 'participants', 'participant_label', 'validate_effect', 'add_effect', 'effective_defense', 'damage_preview', 'apply_damage', 'apply_healing', 'restore_mana', 'observe_mana_reserve', 'tick_mana_regeneration', 'damage_message', 'tick_periodic', 'tick_round_effects', 'actor_target', 'activate_pepel', 'rest_kalista', 'activate_shadow_invisibility', 'activate_shadow_resistance', 'begin_actor_turn', 'finish_round', 'advance_turn', 'spell_action', 'cast_spell', 'build_turn_order', 'refresh_turn_order', 'get_current_actor', 'validate_item_use', 'use_item', 'actor_token', 'set_initiative', 'move_in_queue', 'exclude_from_queue', 'return_to_queue', 'add_history', 'special_availability', 'activate_special', 'effective_crit_chance', 'start_combat', 'end_combat', 'spell_bonuses', 'exclude_from_queue_after_delete', 'combatant_heal', 'SHEOGARATH_REFERENCE', 'imported_friend', 'scene_record', 'npc_record', 'validate_campaign', 'create_scene', 'create_npc', 'activate_scene', 'update_scene', 'update_npc', 'delete_scene', 'delete_npc', 'npc_battle_token', 'add_npc_to_battle', 'scene_player_text', 'combat_side', 'default_opponent', 'action_template', 'friend_actions', 'validate_action_state', 'action_amount', 'check_action_limit', 'record_turn_action', 'perform_action', 'effect_lifetime', 'public_player_state', 'resolve_player_request']

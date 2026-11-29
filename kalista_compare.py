@@ -7,15 +7,16 @@ def preview_equipment(data,item,owner,loot=False):
     from kalista_player_model import recalc_player,EQUIPMENT_SLOTS
     candidate=deepcopy(data)
     if owner=='player':
+        caster = e.participant(candidate, 'player')
         if loot:
             gear=item['gear'];new=dict(name=item['name'],rarity=item['rarity'],description=item['desc'],**deepcopy(gear['root_bonuses']));slot=gear['slot']
         else:new=deepcopy(item);slot=new['slot']
         slot='Оружие 1 (посох)' if slot=='Оружие 1' else slot
-        if slot not in candidate['equipment']:raise ValueError('У предмета нет подходящей ячейки Калисты')
-        old=candidate['equipment'][slot];names=[old['name']] if old.get('name') else []
-        ensure_growth(new,'player',candidate['level'],True)
-        candidate['equipment'][slot]={k:0 for k in ('armor','attack','int','wis','spi','fire','dark','earth','water','air','light','spell_power')}
-        candidate['equipment'][slot].update(new);e.recalc(candidate)
+        if slot not in caster['equipment']:raise ValueError('У предмета нет подходящей ячейки Калисты')
+        old=caster['equipment'][slot];names=[old['name']] if old.get('name') else []
+        ensure_growth(new,'player',caster['level'],True)
+        caster['equipment'][slot]={k:0 for k in ('armor','attack','int','wis','spi','fire','dark','earth','water','air','light','spell_power')}
+        caster['equipment'][slot].update(new);e.recalc(candidate)
     elif owner=='ally':
         p=candidate['ally'].get('sheet_profile')
         if not p:raise ValueError('Лист Шеогарата не загружен')
@@ -37,9 +38,10 @@ def preview_equipment(data,item,owner,loot=False):
 def totals(data,owner):
     import kalista_engine as e
     if owner=='player':
-        result={k:e.total_stat(data,k) for k in data['base_stats']}
-        result.update({'Броня':data['armor'],'Атака':data['phys_attack'],'Сила заклинаний':data['spell_power']*100,'Максимум HP':data['hp_max'],'Максимум маны':data['mana_max'],'Инициатива':data['initiative'],'Уклонение':e.evasion_chance(data)*100})
-        result.update({el:e.effective_defense(data,el) for el in e.ELEMENTS})
+        caster = e.participant(data, 'player')
+        result={k:e.total_stat(caster,k) for k in caster['base_stats']}
+        result.update({'Броня':caster['armor'],'Атака':caster['phys_attack'],'Сила заклинаний':caster['spell_power']*100,'Максимум HP':caster['hp_max'],'Максимум маны':caster['mana_max'],'Инициатива':caster['initiative'],'Уклонение':e.evasion_chance(caster)*100})
+        result.update({el:e.effective_defense(caster,el) for el in e.ELEMENTS})
     else:
         a=data['ally'];p=a['sheet_profile'];result=dict(p['stats'])
         result.update({'Броня':a['armor'],'Атака':p['attack'],'Критический урон':p['critical_damage'],'Шанс крита':p['critical_chance'],'Сила заклинаний':a.get('spell_power',0)*100,'Максимум HP':a['hp_max'],'Уклонение':e.evasion_chance(a)*100})

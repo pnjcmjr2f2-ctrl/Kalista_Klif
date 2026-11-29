@@ -10,9 +10,9 @@ def show_quest(q):
     st.markdown('**Награда**')
     st.write(reward(q) or 'Награда пока не указана ведущим.')
 
-def render_root(data,persist=None,editable=False):
-    if not data.get('quests'):st.caption('Квестов пока нет.')
-    for i,q in enumerate(list(data.get('quests',[]))):
+def render_root(character,persist=None,editable=False):
+    if not character.get('quests'):st.caption('Квестов пока нет.')
+    for i,q in enumerate(list(character.get('quests',[]))):
         key='quest_'+str(q.get('id',i))
         with st.container(border=True):
             st.subheader(q.get('name') or 'Без названия')
@@ -31,7 +31,7 @@ def render_root(data,persist=None,editable=False):
                                 if rewards!=reward(q):q['reward']=rewards
                                 persist('Изменён квест: '+q['name'])
                     if st.button('Удалить квест',key=key+'_delete'):
-                        data['quests'].remove(q);persist('Удалён квест: '+q['name'])
+                        character['quests'].remove(q);persist('Удалён квест: '+q['name'])
     if editable:
         with st.expander('Новый квест'):
             with st.form('aq'):
@@ -42,12 +42,12 @@ def render_root(data,persist=None,editable=False):
                 if st.form_submit_button('Добавить квест'):
                     if not name.strip():st.error('Укажи название квеста.')
                     else:
-                        nid=max((x.get('id',0) for x in data.get('quests',[]) if isinstance(x.get('id'),int)),default=0)+1
-                        data.setdefault('quests',[]).append(dict(id=nid,name=name.strip(),status=status,desc=desc,reward=rewards));persist('Добавлен квест: '+name.strip())
+                        nid=max((x.get('id',0) for x in character.get('quests',[]) if isinstance(x.get('id'),int)),default=0)+1
+                        character.setdefault('quests',[]).append(dict(id=nid,name=name.strip(),status=status,desc=desc,reward=rewards));persist('Добавлен квест: '+name.strip())
         with st.form('quest_notes'):
-            notes=st.text_area('Личные заметки',value=data.get('notes',''),key='quest_personal_notes')
+            notes=st.text_area('Личные заметки',value=character.get('notes',''),key='quest_personal_notes')
             if st.form_submit_button('Сохранить заметки'):
-                data['notes']=notes;persist('Заметки Калисты')
-    elif data.get('notes'):
-        with st.expander('Личные заметки'):st.write(data['notes'])
+                character['notes']=notes;persist('Заметки Калисты')
+    elif character.get('notes'):
+        with st.expander('Личные заметки'):st.write(character['notes'])
     st.caption('Награды записаны для ведущего. Смена статуса квеста сама не начисляет опыт, деньги и предметы.')

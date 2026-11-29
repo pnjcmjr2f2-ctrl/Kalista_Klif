@@ -29,7 +29,7 @@ from kalista_characters import campaign_companion
 from kalista_storage import read_state, write_state, StaleState, create_snapshot, list_snapshots, restore_snapshot, undo_entries
 from kalista_engine import (
     CURRENT_SCHEMA_VERSION, DAMAGE_TYPES, DEFAULT, EFFECT_KINDS, ELEMENTS, MAX_LEVEL,
-    RARITIES, action_amount, action_template, activate_scene, activate_shadow_invisibility,
+    RARITIES, action_amount, action_template, activate_pepel, activate_scene, activate_shadow_invisibility,
     activate_shadow_resistance, activate_special, actor_target, actor_token, add_effect,
     add_history, add_npc_to_battle, advance_turn, apply_damage, apply_healing,
     cast_spell, check_reach, combat_side, create_npc, create_scene,
@@ -41,7 +41,7 @@ from kalista_engine import (
     participant_label, participants, perform_action, preview_action, public_player_state,
     ranged_miss_chance, rarity_badge, rarity_label, reach_label, recalc,
     recalc_equip, refresh_turn_order, register_enemy, restore_mana,
-    return_to_queue, scene_player_text, scene_record, set_initiative, set_manual_turn,
+    rest_kalista, return_to_queue, scene_player_text, scene_record, set_initiative, set_manual_turn,
     shadow_shield_amount, special_availability, spell_action, spell_bonuses, spell_damage_preview,
     start_combat, tick_periodic, tick_round_effects, total_stat,
     update_npc, update_scene, use_item, validate_action_state, visible_battle_participants,
@@ -322,9 +322,10 @@ def undo_last_action():
 
 
 def render_range_audit(data):
+    caster = participant(data, "player")
     if not editing():return
     rows=[]
-    for owner,abilities in [(data['name'],data['spells'])]+[(a['name'],a.get('actions',[])) for t,a in participants(data) if t!='player']:
+    for owner,abilities in [(caster['name'],caster['spells'])]+[(a['name'],a.get('actions',[])) for t,a in participants(data) if t!='player']:
         for a in abilities:
             if a.get('kind',a.get('action','damage'))!='damage' or a.get('rule','').startswith('move_'):continue
             if a.get('area_shape')=='cone':continue
@@ -394,30 +395,31 @@ def render_battle_header(data):
 
 
 def render_selected_spell(data, target_token, selected_id=None):
-    if not data["spells"]:
+    caster = participant(data, "player")
+    if not caster["spells"]:
         st.info("Заклинаний пока нет. Добавь их на странице «Заклинания».")
         return
-    spells = {spell["id"]: spell for spell in data["spells"]}
-    sid = selected_id if selected_id is not None else remembered_select("Способность", list(spells), "battle_spell", default=data["spells"][0]["id"],
+    spells = {spell["id"]: spell for spell in caster["spells"]}
+    sid = selected_id if selected_id is not None else remembered_select("Способность", list(spells), "battle_spell", default=caster["spells"][0]["id"],
                             format_func=lambda value: f"{spells[value]['name']} · {reach_label(spells[value])} · {spells[value]['mana']} MP" +
                             (f" · КД {spells[value]['cd_left']}" if spells[value]['cd_left'] else ""))
     spell = spells[sid]
     from kalista_view import show_spell_damage
-    if not (data.get('distance_mode')=='meters' and is_area(spell)):show_spell_damage(data,spell)
+    if not (data.get('distance_mode')=='meters' and is_area(spell)):show_spell_damage(caster,spell)
     action = spell_action(spell)
     target = participant(data, target_token)
     if data.get('distance_mode')=='meters' and is_area(spell):
         render_area_spell(data,spell,target_token);render_spell_extras(data);return
-    dual, soul = spell_bonuses(data, spell)
-    raw = __import__("kalista_skills").spell_damage(data,spell,dual,soul) if action == "damage" else spell.get("effect_value", 0)
+    dual, soul = spell_bonuses(caster, spell)
+    raw = __import__("kalista_skills").spell_damage(caster,spell,dual,soul) if action == "damage" else spell.get("effect_value", 0)
     st.caption(f"Мана {spell['mana']} · КД {spell.get('cd_left', 0)}/{spell.get('cd_max', 0)}")
     bonuses = (["Двойное пламя +5%"] if dual else []) + (["Ритуал +40%"] if soul else [])
     if bonuses: st.caption("Прямой урон: " + " · ".join(bonuses))
-    if action == "damage": st.caption(f"Шанс крита: {effective_crit_chance(data)*100:.1f}%")
+    if action == "damage": st.caption(f"Шанс крита: {effective_crit_chance(caster)*100:.1f}%")
     shield_amount = None
     if action == "shield":
         if spell['name']=='Покров тьмы':
-            shield_amount=shadow_shield_amount(data)
+            shield_amount=shadow_shield_amount(caster)
             st.caption(f'Щит = Интеллект × (1 + сила заклинаний) = {shield_amount}')
         else:shield_amount = st.number_input("Сила щита", min_value=0, value=spell.get("effect_value", 0), key=f"cast_shield_{sid}")
     override = False
@@ -436,7 +438,7 @@ def render_selected_spell(data, target_token, selected_id=None):
             if ranged_miss_chance(data,'player',spell,target_token):st.warning('Дальнее заклинание при враге рядом: 50% шанс промаха. При промахе урон и эффекты не накладываются.')
         preview_raw = raw
         if raw > 0:
-            preview = spell_damage_preview(data,spell,target,preview_raw,final_damage if override else None)
+            preview = spell_damage_preview(caster,spell,target,preview_raw,final_damage if override else None)
             st.info(f"{target['name']}: после защиты {preview['incoming']} урона · потеря HP {preview['hp_loss']} · щит поглотит {preview['absorbed']}" + (" · без учёта крита" if not override else ""))
             with st.expander("Расчёт урона"):
                 st.caption(damage_message(target["name"],preview))
@@ -445,8 +447,8 @@ def render_selected_spell(data, target_token, selected_id=None):
         with st.expander('Правила и эффекты способности'):
             st.caption(spell.get('desc',''))
             st.caption('Ближняя: только рядом. Дальняя: при враге рядом шанс промаха 50%. Любая: без штрафа дистанции.')
-            if 'Огонь' in spell['school']:st.caption(f"Горение: шанс 50% · {kalista_dot_damage(data,'burn')} Огнём × 3 хода цели; сила фиксируется при наложении")
-            if 'Тьма' in spell['school']:st.caption(f"Проклятие: шанс 50% · {kalista_dot_damage(data,'curse')} Тьмой × 3 хода; слабость: шанс 35% · −35% физического урона на 2 хода")
+            if 'Огонь' in spell['school']:st.caption(f"Горение: шанс 50% · {kalista_dot_damage(caster,'burn')} Огнём × 3 хода цели; сила фиксируется при наложении")
+            if 'Тьма' in spell['school']:st.caption(f"Проклятие: шанс 50% · {kalista_dot_damage(caster,'curse')} Тьмой × 3 хода; слабость: шанс 35% · −35% физического урона на 2 хода")
             if spell['name'] in ('Разряд бездны','Пламя души'):st.caption('Страх: шанс 50% × (1 − сопротивление контролю) · пропуск 2 ходов цели')
             if spell['school']=='Огонь+Тьма':st.caption('Прямой урон: 50% Огнём и 50% Тьмой; эффекты проверяются независимо.')
     elif action == "heal":
@@ -456,7 +458,7 @@ def render_selected_spell(data, target_token, selected_id=None):
         st.info(f"{target['name']}: щит {shield_amount} · " + (f"{spell['effect_duration']} полных раундов" if spell.get("effect_duration") else "бессрочно"))
     else:
         st.info(f"{target['name']}: статус «{spell['name']}»")
-    can = data["hp_current"]>0 and data["mana_current"] >= spell["mana"] and spell.get("cd_left", 0) == 0
+    can = caster["hp_current"]>0 and caster["mana_current"] >= spell["mana"] and spell.get("cd_left", 0) == 0
     if data["combat_active"] and sum(x["source"]=="player" and x.get("counts",True) for x in data.get("turn_actions",[]))>=2:can=False
     if action == "shield": can = can and shield_amount > 0
     if action == "heal": can = can and raw > 0
@@ -465,7 +467,7 @@ def render_selected_spell(data, target_token, selected_id=None):
     if target_token and (action=='damage' or spell.get('range_m') is not None):
         try:check_reach(data,'player',dict(kind='damage',damage_type='Тьма',reach=spell.get('reach','Дальняя'),range_m=spell.get('range_m')),target_token)
         except ValueError as exc:blocked.append(str(exc));can=False
-    if any(x['kind']=='fear' for x in data.get('effects',[])):blocked.append('Калиста под страхом');can=False
+    if any(x['kind']=='fear' for x in caster.get('effects',[])):blocked.append('Калиста под страхом');can=False
     if data['combat_active'] and sum(x['source']=='player' and x.get('counts',True) for x in data.get('turn_actions',[]))>=2:blocked.append('действия закончились')
     if blocked:st.caption('Недоступно: '+'; '.join(blocked))
     if st.button("Применить способность", key=f"cast_{sid}", disabled=not can, type="primary", use_container_width=True):
@@ -480,8 +482,8 @@ def render_selected_spell(data, target_token, selected_id=None):
             st.error(str(exc))
     if not can:
         reasons = []
-        if data['hp_current']<=0: reasons.append('у Калисты 0 HP')
-        if data["mana_current"] < spell["mana"]: reasons.append("не хватает маны")
+        if caster['hp_current']<=0: reasons.append('у Калисты 0 HP')
+        if caster["mana_current"] < spell["mana"]: reasons.append("не хватает маны")
         if spell.get("cd_left", 0): reasons.append("способность на перезарядке")
         if action == "damage" and target[hp_fields(target)[0]] == 0: reasons.append("у цели 0 HP")
         if action in ("shield", "heal") and (shield_amount if action == "shield" else raw) == 0: reasons.append("не задана сила эффекта")
@@ -490,35 +492,35 @@ def render_selected_spell(data, target_token, selected_id=None):
 
 
 def render_spell_extras(data):
+    caster = participant(data, "player")
     with st.expander("Предметы Калисты", expanded=False):
-        usable = [(i, item) for i, item in enumerate(data["inventory"]) if item.get("use") and item["qty"] > 0 and item["use"]["value"] > 0]
+        usable = [(i, item) for i, item in enumerate(caster["inventory"]) if item.get("use") and item["qty"] > 0 and item["use"]["value"] > 0]
         if not usable:
             st.caption("Нет доступных расходников. Действия предметов настраиваются в инвентаре.")
         else:
             indices = [i for i, _ in usable]
             index = remembered_select("Предмет", indices, "battle_item", default=indices[0],
-                                      format_func=lambda i: f"{data['inventory'][i]['name']} ×{data['inventory'][i]['qty']}")
+                                      format_func=lambda i: f"{caster['inventory'][i]['name']} ×{caster['inventory'][i]['qty']}")
             if st.button("Применить к Калисте", key="battle_use_item", use_container_width=True):
-                log(use_item(data, data["inventory"][index]))
-                persist_and_rerun(f"Предмет: {data['inventory'][index]['name']}")
+                log(use_item(data, caster["inventory"][index]))
+                persist_and_rerun(f"Предмет: {caster['inventory'][index]['name']}")
     with st.expander("Пепел, Тень и особые умения", expanded=False):
         p1, p2 = st.columns(2)
-        if p1.button("🔥 Усилить огонь", key="pep_act", disabled=data["pepel"] < 5, use_container_width=True):
-            data["pepel"] = 0; data["pepel_empower"] = True
-            log("Пепел: следующее огненное заклинание игнорирует 30% сопротивления")
+        if p1.button("🔥 Усилить огонь", key="pep_act", disabled=caster["pepel"] < 5, use_container_width=True):
+            log(activate_pepel(data))
             persist_and_rerun()
-        if p2.button("🌑 Невидимость", key="ten_inv", disabled=data["ten"] < 5, use_container_width=True):
+        if p2.button("🌑 Невидимость", key="ten_inv", disabled=caster["ten"] < 5, use_container_width=True):
             log(activate_shadow_invisibility(data))
             persist_and_rerun()
-        if st.button("🌑 +20 к сопротивлениям", key="ten_res", disabled=data["ten"] < 5, use_container_width=True):
+        if st.button("🌑 +20 к сопротивлениям", key="ten_res", disabled=caster["ten"] < 5, use_container_width=True):
             log(activate_shadow_resistance(data))
             persist_and_rerun()
-        st.caption(f"Регенерация: {data['mana_regen']} MP в конце раунда · резерв: {data.get('mana_reserve_ticks', 0)} усиленных тика осталось")
-        if data.get("pepel_empower"): st.caption("🔥 Усиление огня готово")
-        if data.get("ten_invis"): st.caption(f"🌑 Невидимость: до начала 3-го хода; осталось {data['ten_invis_turn_starts_left']} начала хода Калисты")
-        if data.get("ten_resist_boost"): st.caption(f"🌑 +20 к сопротивлениям: осталось {data['ten_resist_boost']} начала хода Калисты")
-        if data.get("soul_flame_boost"): st.caption("Ритуал: Пламя души +40%")
-        for key, passive in data["passives"].items():
+        st.caption(f"Регенерация: {caster['mana_regen']} MP в конце раунда · резерв: {caster.get('mana_reserve_ticks', 0)} усиленных тика осталось")
+        if caster.get("pepel_empower"): st.caption("🔥 Усиление огня готово")
+        if caster.get("ten_invis"): st.caption(f"🌑 Невидимость: до начала 3-го хода; осталось {caster['ten_invis_turn_starts_left']} начала хода Калисты")
+        if caster.get("ten_resist_boost"): st.caption(f"🌑 +20 к сопротивлениям: осталось {caster['ten_resist_boost']} начала хода Калисты")
+        if caster.get("soul_flame_boost"): st.caption("Ритуал: Пламя души +40%")
+        for key, passive in caster["passives"].items():
             if passive.get("type") == "special":
                 allowed, reason = special_availability(data, key)
                 if st.button(passive["name"], key=f"battle_passive_{key}", disabled=not allowed, help=passive["desc"], use_container_width=True):
@@ -527,25 +529,16 @@ def render_spell_extras(data):
                 if reason and not passive["used"]: st.caption(reason)
         p1, p2 = st.columns(2)
         if p1.button("+1 Пепел", key="pep_plus", use_container_width=True):
-            data["pepel"] = min(5, data["pepel"] + 1); persist_and_rerun("Добавлен Пепел")
+            caster["pepel"] = min(5, caster["pepel"] + 1); persist_and_rerun("Добавлен Пепел")
         if p2.button("+1 Тень", key="ten_plus", use_container_width=True):
-            data["ten"] = min(5, data["ten"] + 1); persist_and_rerun("Добавлена Тень")
+            caster["ten"] = min(5, caster["ten"] + 1); persist_and_rerun("Добавлена Тень")
     with st.expander("Отдых", expanded=False):
         c1, c2 = st.columns(2)
         if c1.button("Короткий отдых", key="battle_short_rest", use_container_width=True):
-            restored = restore_mana(data, data["mana_regen"] * 3)
+            restored = restore_mana(caster, caster["mana_regen"] * 3)
             log(f"Короткий отдых: +{restored} MP"); persist_and_rerun()
         if c2.button("Долгий отдых", key="battle_long_rest", use_container_width=True):
-            data["hp_current"] = data["hp_max"]; data["mana_current"] = data["mana_max"]
-            data["mana_reserve_ticks"] = 0; data["mana_reserve_armed"] = True
-            data["ten_invis_turn_starts_left"] = 0
-            data["pepel"] = data["ten"] = data["ten_resist_boost"] = 0
-            for flag in ("soul_flame_boost", "crit_boost_active", "pepel_empower", "ten_invis"): data[flag] = False
-            data["effects"] = []; data["dots"] = []; data["status_effects"] = []
-            for passive in data["passives"].values():
-                if passive.get("type") == "special": passive["used"] = False
-            for spell in data["spells"]: spell["cd_left"] = 0
-            if data["combat_active"]: refresh_turn_order(data)
+            rest_kalista(data)
             log("Долгий отдых"); persist_and_rerun()
 
 
@@ -586,10 +579,10 @@ def render_participant_editor(data, token):
                     target["description"] = description.strip()
                     if token != "player": target[maximum_key] = maximum
                     if token == "player":
-                        data["armor_adjustment"] += armor - data["armor"]
-                        data["attack_adjustment"] += attack - data["phys_attack"]
+                        target["armor_adjustment"] += armor - target["armor"]
+                        target["attack_adjustment"] += attack - target["phys_attack"]
                         for element in ELEMENTS:
-                            data["resist_adjustments"][element] += resists[element] - data["resists"].get(element, 0)
+                            target["resist_adjustments"][element] += resists[element] - target["resists"].get(element, 0)
                     else:
                         target["armor"] = armor; target["attack_damage"] = round(attack)
                         if token not in ("player","ally"):target["agility"]=agility
@@ -752,8 +745,8 @@ def render_combatant_card(data, token, title, active=False):
     if target.get("fear_immunity_turns",0):details.append("Иммунитет к страху: до конца следующего личного хода")
     if active: details.append(f"Инициатива {data.get('initiative_overrides', {}).get(token, target.get('initiative', 10))}")
     effects = [effect_lifetime(effect) for effect in target.get('effects', [])]
-    if token == 'player' and target.get('ten_invis'): effects.append(f"Невидимость: ещё {data['ten_invis_turn_starts_left']} начала хода")
-    if token == 'player' and target.get('ten_resist_boost'): effects.append(f"Тень: ещё {data['ten_resist_boost']} начала хода")
+    if token == 'player' and target.get('ten_invis'): effects.append(f"Невидимость: ещё {target['ten_invis_turn_starts_left']} начала хода")
+    if token == 'player' and target.get('ten_resist_boost'): effects.append(f"Тень: ещё {target['ten_resist_boost']} начала хода")
     badges = ''.join(f'<span class="combat-badge">{escape(name)}</span>' for name in effects[:4])
     if len(effects) > 4: badges += f'<span class="combat-badge">ещё {len(effects)-4}</span>'
     if not active:
@@ -771,12 +764,13 @@ def render_combatant_card(data, token, title, active=False):
 
 
 def render_new_enemy(data):
+    caster = participant(data, "player")
     if not editing():return
     with st.expander("Добавить врага / подкрепление", expanded=False):
         with st.form("adden"):
             c1, c2 = st.columns(2)
             name = c1.text_input("Имя нового врага", value="Враг")
-            level = c2.number_input("Уровень", min_value=1, max_value=MAX_LEVEL, value=min(MAX_LEVEL,max(1,int(data.get("level",1)))))
+            level = c2.number_input("Уровень", min_value=1, max_value=MAX_LEVEL, value=min(MAX_LEVEL,max(1,int(caster.get("level",1)))))
             size = st.selectbox("Размер", ["Мелкий", "Обычный", "Крупный", "Огромный"])
             from kalista_enemies import RACES, ROLES
             race = st.selectbox('Раса / вид', RACES, key='new_enemy_race')
@@ -887,17 +881,18 @@ def render_area_selection(data,source,ability,target,prefix):
 
 
 def render_area_spell(data,spell,token):
+    caster = participant(data, "player")
     from kalista_area import cast_area_spell
     from kalista_view import show_spell_damage
-    show_spell_damage(data,spell)
+    show_spell_damage(caster,spell)
     center,tokens,problem=render_area_selection(data,'player',spell,token,'spell_area_'+str(spell['id']))
-    dual,soul=spell_bonuses(data,spell);raw=__import__('kalista_skills').spell_damage(data,spell,dual,soul)
+    dual,soul=spell_bonuses(caster,spell);raw=__import__('kalista_skills').spell_damage(caster,spell,dual,soul)
     st.caption(f"Мана {spell['mana']} · КД {spell.get('cd_left',0)}/{spell.get('cd_max',0)} · одно действие")
     for t in tokens:
-        a=participant(data,t);preview=spell_damage_preview(data,spell,a,raw)
+        a=participant(data,t);preview=spell_damage_preview(caster,spell,a,raw)
         st.info(f"{a['name']}: после защиты {preview['incoming']} урона · щит {preview['absorbed']} · потеря HP {preview['hp_loss']} · без учёта крита")
     used=sum(x['source']=='player' and x.get('counts',True) for x in data['turn_actions'])
-    reason=problem or ('У Калисты 0 HP' if data['hp_current']<=0 else '') or ('Не хватает маны' if data['mana_current']<spell['mana'] else '') or ('Перезарядка' if spell.get('cd_left') else '') or ('Действия закончились' if data['combat_active'] and used>=2 else '') or ('Калиста под страхом' if any(x['kind']=='fear' for x in data['effects']) else '')
+    reason=problem or ('У Калисты 0 HP' if caster['hp_current']<=0 else '') or ('Не хватает маны' if caster['mana_current']<spell['mana'] else '') or ('Перезарядка' if spell.get('cd_left') else '') or ('Действия закончились' if data['combat_active'] and used>=2 else '') or ('Калиста под страхом' if any(x['kind']=='fear' for x in caster['effects']) else '')
     if reason:st.caption('Недоступно: '+reason)
     if st.button('Применить массовую атаку',key='cast_area_'+str(spell['id']),type='primary',disabled=bool(reason),use_container_width=True):
         try:
@@ -919,7 +914,7 @@ def render_movement(data,source_token,target_token,player_mode=False):
 
 def render_ability_palette(data,source,player_mode=False):
     actor=participant(data,source)
-    abilities=data['spells'] if source=='player' else [a for a in actor.get('actions',[]) if a.get('rule') not in ('move_close','move_far','move_point')]
+    abilities=actor['spells'] if source=='player' else [a for a in actor.get('actions',[]) if a.get('rule') not in ('move_close','move_far','move_point')]
     if not abilities:return None
     key='battle_spell' if source=='player' else 'action_choice_'+source
     available={a['id']:a for a in abilities}
@@ -1506,6 +1501,7 @@ def render_live_battle():
     latest,_=read_active_game(active_save_path())
     if latest is None:return
     latest=migrate(latest)
+    caster = participant(latest, "player")
     if latest['combat_active']:
         actor=get_current_actor(latest)
         st.markdown(f"**Сейчас: раунд {latest['round']} · {actor['name'] if actor else 'нет участника'}**")
@@ -1513,11 +1509,12 @@ def render_live_battle():
             token=actor_token(actor);target=participant(latest,token)
             used=sum(x['source']==token and x.get('counts',True) for x in latest['turn_actions'])
             st.caption(f"Действия {max(0,2-used)}/2 · Перемещение: {'использовано' if target.get('movement_used') else 'доступно'}")
-    st.caption(f"{latest['name']}: {latest['hp_current']}/{latest['hp_max']} HP · {latest['ally']['name']}: {latest['ally']['hp']}/{latest['ally']['hp_max']} HP")
+    st.caption(f"{caster['name']}: {caster['hp_current']}/{caster['hp_max']} HP · {latest['ally']['name']}: {latest['ally']['hp']}/{latest['ally']['hp_max']} HP")
 
 
 
 def render_loot(data):
+    caster = participant(data, "player")
     batches=data.get('loot_batches',[])
     pending=[r for b in batches for r in b['items'] if not r['recipient'] and not r['discarded']]
     reward=data.get('last_battle_reward') if not data['combat_active'] else None
@@ -1547,7 +1544,7 @@ def render_loot(data):
                 st.caption('Источник: '+record['enemy'])
                 item=deepcopy(original)
                 recipients=['player']+(['ally'] if participant(data, 'ally').get('sheet_profile') else [])
-                recipient=st.selectbox('Получатель',recipients,format_func=lambda t:data['name'] if t=='player' else participant(data, 'ally')['name'],key=prefix+'_recipient')
+                recipient=st.selectbox('Получатель',recipients,format_func=lambda t:caster['name'] if t=='player' else participant(data, 'ally')['name'],key=prefix+'_recipient')
                 if editing():
                     with st.expander('Изменить свойства перед выдачей'):
                         item['name']=st.text_input('Название предмета',item['name'],key=prefix+'_name')
@@ -1566,7 +1563,7 @@ def render_loot(data):
                     displayed=dict(name=item['name'],rarity=item['rarity'],description='',bonuses=item['gear']['ally_bonuses'])
                     show_gear(displayed)
                     if item['rarity']=='Легендарный':
-                        level=data['level'] if recipient=='player' else participant(data, 'ally')['sheet_profile']['level']
+                        level=caster['level'] if recipient=='player' else participant(data, 'ally')['sheet_profile']['level']
                         st.caption(f'При выдаче привяжется к выбранному владельцу на уровне {level}; рост +2% исходных бонусов за уровень.')
                     show_comparison(data,item,recipient,loot=True)
                 elif item.get('use'):
@@ -1583,7 +1580,7 @@ def render_loot(data):
         if completed:
             with st.expander('История выдачи добычи'):
                 for record in reversed(completed):
-                    name=data['name'] if record['recipient']=='player' else participant(data, 'ally')['name']
+                    name=caster['name'] if record['recipient']=='player' else participant(data, 'ally')['name']
                     status='Не выдано' if record['discarded'] else 'Выдано: '+name
                     st.write(record['item']['name']+' · '+status)
         if not pending:st.caption('Вся добыча распределена')
@@ -1828,11 +1825,12 @@ def render_sidebar_status():
     sync_campaign()
     latest,_=read_active_game(active_save_path())
     data=migrate(latest) if latest is not None else st.session_state.data
-    st.caption(f"Ур.{data['level']} · {data['class']}")
+    caster = participant(data, "player")
+    st.caption(f"Ур.{caster['level']} · {caster['class']}")
     with st.container(key='sidebar_health'):
-        st.progress(min(data["hp_current"]/max(data["hp_max"],1),1.0), text=f"HP {data['hp_current']}/{data['hp_max']}")
+        st.progress(min(caster["hp_current"]/max(caster["hp_max"],1),1.0), text=f"HP {caster['hp_current']}/{caster['hp_max']}")
     with st.container(key='sidebar_mana'):
-        st.progress(min(data["mana_current"]/max(data["mana_max"],1),1.0), text=f"MP {data['mana_current']}/{data['mana_max']}")
+        st.progress(min(caster["mana_current"]/max(caster["mana_max"],1),1.0), text=f"MP {caster['mana_current']}/{caster['mana_max']}")
     if data.get("combat_active"):
         st.markdown(f"**Раунд {data['round']}**")
         actor=get_current_actor(data)
@@ -1975,13 +1973,14 @@ if page=='Заклинания':
 if gm_view(page,data,apply_view_item,apply_view_special,apply_view_equip,persist_and_rerun):st.stop()
 
 # ===================== ОБЗОР =====================
+caster = participant(data, "player")
 if page=="Обзор":
-    st.markdown(f"<div class='main-title'>{data['name']}</div>", unsafe_allow_html=True)
-    st.markdown(f"<div class='subtitle'>{data['race']} · {data['class']} · Ур.{data['level']}</div>", unsafe_allow_html=True)
+    st.markdown(f"<div class='main-title'>{caster['name']}</div>", unsafe_allow_html=True)
+    st.markdown(f"<div class='subtitle'>{caster['race']} · {caster['class']} · Ур.{caster['level']}</div>", unsafe_allow_html=True)
     with st.container(key="overview_hero"):
         portrait_column, info_column = st.columns([1, 2])
         with portrait_column:
-            source = data.get("portrait_url") or (str(PORTRAIT_FILE) if PORTRAIT_FILE.is_file() else None)
+            source = caster.get("portrait_url") or (str(PORTRAIT_FILE) if PORTRAIT_FILE.is_file() else None)
             if source:
                 try:
                     st.image(source, width=220)
@@ -1992,34 +1991,34 @@ if page=="Обзор":
                 st.caption("Портрет пока не добавлен.")
         with info_column:
             with st.container(key='overview_health'):
-                st.progress(min(data["hp_current"]/max(data["hp_max"],1),1.0),text=f"HP {data['hp_current']}/{data['hp_max']}")
+                st.progress(min(caster["hp_current"]/max(caster["hp_max"],1),1.0),text=f"HP {caster['hp_current']}/{caster['hp_max']}")
             with st.container(key='overview_mana'):
-                st.progress(min(data["mana_current"]/max(data["mana_max"],1),1.0),text=f"MP {data['mana_current']}/{data['mana_max']}")
+                st.progress(min(caster["mana_current"]/max(caster["mana_max"],1),1.0),text=f"MP {caster['mana_current']}/{caster['mana_max']}")
             m1,m2=st.columns(2)
-            m1.metric("Сила заклинаний",f"+{data['spell_power']*100:.0f}%")
-            m2.metric("Броня",data["armor"])
+            m1.metric("Сила заклинаний",f"+{caster['spell_power']*100:.0f}%")
+            m2.metric("Броня",caster["armor"])
             m3,m4=st.columns(2)
-            m3.metric("Инициатива",data["initiative"])
-            m4.metric("Свободные очки",data["free_points"])
-            st.caption(f"Уклонение: {evasion_chance(data)*100:.1f}% от прямых физических атак")
+            m3.metric("Инициатива",caster["initiative"])
+            m4.metric("Свободные очки",caster["free_points"])
+            st.caption(f"Уклонение: {evasion_chance(caster)*100:.1f}% от прямых физических атак")
     st.markdown("<div class='section-h'>Сопротивления</div>", unsafe_allow_html=True)
-    render_stat_grid([(e,f"{effective_defense(data,e):g}%") for e in ELEMENTS], elements=True)
+    render_stat_grid([(e,f"{effective_defense(caster,e):g}%") for e in ELEMENTS], elements=True)
     st.caption("Сопротивления в процентах, максимум 95%. Расовая защита от Тьмы дополнительно снижает оставшийся урон на 10%.")
     st.markdown("<div class='section-h'>Характеристики</div>", unsafe_allow_html=True)
-    render_stat_grid([(n,total_stat(data,n)) for n in ["Сила","Выносливость","Ловкость","Мудрость","Интеллект","Харизма","Дух"]])
-    total_xp=xp_needed(data['level'])
-    data['xp_to_next']=max(0,total_xp-data['xp'])
-    st.progress(1.0 if data['level']==MAX_LEVEL else min(1,max(0,data['xp']/max(1,total_xp))),text=f"Опыт уровня: {data['xp']} / {total_xp} XP · до следующего уровня: {data['xp_to_next']}")
+    render_stat_grid([(n,total_stat(caster,n)) for n in ["Сила","Выносливость","Ловкость","Мудрость","Интеллект","Харизма","Дух"]])
+    total_xp=xp_needed(caster['level'])
+    caster['xp_to_next']=max(0,total_xp-caster['xp'])
+    st.progress(1.0 if caster['level']==MAX_LEVEL else min(1,max(0,caster['xp']/max(1,total_xp))),text=f"Опыт уровня: {caster['xp']} / {total_xp} XP · до следующего уровня: {caster['xp_to_next']}")
     st.markdown("<div class='section-h'>Опыт</div>", unsafe_allow_html=True)
     if editing():
         x1,x2,x3=st.columns([2,1,1])
         ax=x1.number_input("XP",0,value=100,step=50)
-        if x2.button("➕ XP"): data["xp"]+=ax; data["xp_to_next"]=max(0,data["xp_to_next"]-ax); persist_and_rerun()
-        if x3.button("⬆ Ур.+1",disabled=data["level"]>=MAX_LEVEL):
-            data["xp"]=max(0,data["xp"]-xp_needed(data["level"])); data["level"]+=1; data["free_points"]+=4; data["xp_to_next"]=xp_needed(data["level"]); recalc(data); persist_and_rerun()
+        if x2.button("➕ XP"): caster["xp"]+=ax; caster["xp_to_next"]=max(0,caster["xp_to_next"]-ax); persist_and_rerun()
+        if x3.button("⬆ Ур.+1",disabled=caster["level"]>=MAX_LEVEL):
+            caster["xp"]=max(0,caster["xp"]-xp_needed(caster["level"])); caster["level"]+=1; caster["free_points"]+=4; caster["xp_to_next"]=xp_needed(caster["level"]); recalc(data); persist_and_rerun()
     
         with st.expander("Настройки портрета", expanded=False):
-            data["portrait_url"] = st.text_input("URL своего портрета (пусто — портрет Калисты)", value=data.get("portrait_url", ""), key="portrait")
+            caster["portrait_url"] = st.text_input("URL своего портрета (пусто — портрет Калисты)", value=caster.get("portrait_url", ""), key="portrait")
 
 # ===================== БОЙ =====================
 elif page=="Бой":
@@ -2039,14 +2038,14 @@ elif page=="Ведущий":
 
 elif page=="Экипировка":
     with st.expander("Резерв"):
-        for item in data.get("equipment_reserve",[]):
+        for item in caster.get("equipment_reserve",[]):
             st.write(item["name"]+" · "+rarity_label(item))
             st.caption(item.get("description",""))
             from kalista_view import show_comparison
             show_comparison(data,item,"player")
             if st.button("Надеть",key="edit_root_equip_"+item["id"]):apply_view_equip(item["id"])
     st.markdown("<div class='main-title' style='font-size:1.6rem'>Экипировка</div>", unsafe_allow_html=True)
-    for slot,it in data["equipment"].items():
+    for slot,it in caster["equipment"].items():
         with st.expander(f"{rarity_label(it).split()[0] if it.get('name') else '▫️'} {slot.replace(' (посох)','')}: {it.get('name') or '—'}"):
             from kalista_view import gear_summary
             gear_summary(it,root=True)
@@ -2070,41 +2069,41 @@ elif page=="Экипировка":
                 it["air"]=c3[1].number_input("Воздух (%)",0,value=int(it.get("air",0)),key=f"ai{slot}")
                 it["light"]=c3[2].number_input("Свет (%)",0,value=int(it.get("light",0)),key=f"l{slot}")
     if st.button("🔄 Пересчитать",type="primary"):
-        recalc_equip(data); recalc(data); st.success(f"Броня {data['armor']}"); persist_and_rerun()
+        recalc_equip(caster); recalc(data); st.success(f"Броня {caster['armor']}"); persist_and_rerun()
 
 # ===================== ХАРАКТЕРИСТИКИ =====================
 elif page=="Характеристики":
     st.markdown("<div class='main-title' style='font-size:1.6rem'>Характеристики</div>", unsafe_allow_html=True)
-    st.info(f"Свободные очки: **{data['free_points']}** · Уровень **{data['level']}**")
+    st.info(f"Свободные очки: **{caster['free_points']}** · Уровень **{caster['level']}**")
 
     with st.expander("Характеристики", expanded=True):
         for n in ["Сила","Выносливость","Ловкость","Мудрость","Интеллект","Харизма","Дух"]:
             cols = st.columns([2,1,1,1,1])
             cols[0].write(f"**{n}**")
-            cols[1].write(f"База {data['base_stats'][n]}")
-            cols[2].write(f"+{data['equip_bonuses'][n]}")
-            cols[3].write(f"**{total_stat(data,n)}**")
-            if cols[4].button("＋", key=f"u{n}", disabled=data["free_points"]<=0):
-                data["base_stats"][n] += 1
-                data["free_points"] -= 1
+            cols[1].write(f"База {caster['base_stats'][n]}")
+            cols[2].write(f"+{caster['equip_bonuses'][n]}")
+            cols[3].write(f"**{total_stat(caster,n)}**")
+            if cols[4].button("＋", key=f"u{n}", disabled=caster["free_points"]<=0):
+                caster["base_stats"][n] += 1
+                caster["free_points"] -= 1
                 recalc(data)
                 persist_and_rerun()
         st.markdown("**Производные**")
         d1,d2,d3 = st.columns(3)
-        d1.metric("Сила заклинаний", f"+{data['spell_power']*100:.0f}%")
-        d1.metric("Реген маны", data["mana_regen"])
-        d2.metric("Сопр. контролю", f"{data.get('control_resist',0)*100:.1f}%")
-        d2.metric("Инициатива", data["initiative"])
-        d3.metric("Броня", data["armor"])
-        d3.metric("Критический удар", f"{effective_crit_chance(data)*100:.1f}%")
+        d1.metric("Сила заклинаний", f"+{caster['spell_power']*100:.0f}%")
+        d1.metric("Реген маны", caster["mana_regen"])
+        d2.metric("Сопр. контролю", f"{caster.get('control_resist',0)*100:.1f}%")
+        d2.metric("Инициатива", caster["initiative"])
+        d3.metric("Броня", caster["armor"])
+        d3.metric("Критический удар", f"{effective_crit_chance(caster)*100:.1f}%")
 
     with st.expander("Сопротивления стихиям"):
         rc = st.columns(6)
         for i, e in enumerate(ELEMENTS):
-            rc[i].metric(e, str(effective_defense(data,e))+"%")
+            rc[i].metric(e, str(effective_defense(caster,e))+"%")
 
     with st.expander("Пассивные способности (расовые и классовые)"):
-        for k, p in data["passives"].items():
+        for k, p in caster["passives"].items():
             if p.get("type") in ("racial", "class"):
                 st.markdown(f"**{p['name']}** — {p['desc']}")
                 if k == "mana_reserve":
@@ -2113,7 +2112,7 @@ elif page=="Характеристики":
                     st.caption("Тень даёт +20 процентных пунктов сопротивления, максимум 95%, до начала третьего хода Калисты.")
 
     with st.expander("Особые умения"):
-        for k, p in data["passives"].items():
+        for k, p in caster["passives"].items():
             if p.get("type") != "special":
                 continue
             c1, c2 = st.columns([3.5, 1])
@@ -2130,10 +2129,10 @@ elif page=="Инвентарь":
     st.markdown("<div class='main-title' style='font-size:1.6rem'>Инвентарь</div>", unsafe_allow_html=True)
     with st.container(key='inventory_money_gm'):
         g,s,c=st.columns(3)
-        data["gold"]=g.number_input("Золото",0,value=data["gold"])
-        data["silver"]=s.number_input("Серебро",0,value=data["silver"])
-        data["copper"]=c.number_input("Медь",0,value=data["copper"])
-    for i,it in enumerate(data["inventory"]):
+        caster["gold"]=g.number_input("Золото",0,value=caster["gold"])
+        caster["silver"]=s.number_input("Серебро",0,value=caster["silver"])
+        caster["copper"]=c.number_input("Медь",0,value=caster["copper"])
+    for i,it in enumerate(caster["inventory"]):
         with st.container(key=f'inventory_row_gm_{i}'):
             cols=st.columns([3,1,1,1])
             cols[0].write(f"**{it['name']}** · {it['type']}")
@@ -2147,7 +2146,7 @@ elif page=="Инвентарь":
                     log(message)
                     persist_and_rerun()
             if it.get("desc"): cols[0].caption(it["desc"])
-            if cols[3].button("🗑",key=f"x{i}",help="Удалить предмет"): data["inventory"].pop(i); persist_and_rerun()
+            if cols[3].button("🗑",key=f"x{i}",help="Удалить предмет"): caster["inventory"].pop(i); persist_and_rerun()
         with st.expander(f"Свойства и действие предмета · {it['name']} · #{i + 1}"):
             with st.form(f"item_use_{i}"):
                 item_rarity=st.selectbox("Редкость",RARITIES,index=RARITIES.index(it.get("rarity","Обычный")))
@@ -2169,7 +2168,7 @@ elif page=="Инвентарь":
         nq = st.number_input("Количество", min_value=1, value=1)
         nd = st.text_input("Описание")
         if st.form_submit_button("Добавить") and nn.strip():
-            data["inventory"].append({"name": nn.strip(), "type": nt, "qty": int(nq), "desc": nd, "rarity":nr, "use": None})
+            caster["inventory"].append({"name": nn.strip(), "type": nt, "qty": int(nq), "desc": nd, "rarity":nr, "use": None})
             persist_and_rerun()
 
 
@@ -2178,11 +2177,11 @@ elif page=="Заклинания":
     st.markdown("<div class='main-title' style='font-size:1.6rem'>Заклинания</div>", unsafe_allow_html=True)
     st.caption("Перезарядка указана в общих раундах. 0 — без перезарядки. Применение — на странице «Бой».")
 
-    for i, sp in enumerate(list(data["spells"])):
+    for i, sp in enumerate(list(caster["spells"])):
         with st.expander(f"{sp.get('name','?')} · {reach_label(sp)} (КД {sp.get('cd_max',0)})"):
             st.write(sp.get('desc',''))
             from kalista_view import show_spell_damage
-            show_spell_damage(data,sp)
+            show_spell_damage(caster,sp)
             st.caption(f"{reach_label(sp)} · Мана {sp['mana']} · База {sp['base']} · КД {sp.get('cd_left',0)}/{sp.get('cd_max',0)}")
             with st.expander('Изменить заклинание'):
                 sp["name"] = st.text_input("Название", sp.get("name",""), key=f"sn{sp['id']}")
@@ -2204,13 +2203,13 @@ elif page=="Заклинания":
                 actions = ["damage", "heal", "shield", "note"]
                 sp["action"] = st.selectbox("Действие", actions, index=actions.index(spell_action(sp)),
                                             format_func=lambda v: {"damage": "Урон", "heal": "Лечение", "shield": "Щит", "note": "Статус / заметка"}[v], key=f"sa{sp['id']}")
-                if sp['name']=='Покров тьмы':st.caption(f'Расчётный щит: {shadow_shield_amount(data)} · Интеллект × (1 + сила заклинаний)')
+                if sp['name']=='Покров тьмы':st.caption(f'Расчётный щит: {shadow_shield_amount(caster)} · Интеллект × (1 + сила заклинаний)')
                 elif sp["action"] in ("heal", "shield"):
                     sp["effect_value"] = st.number_input("Лечение / сила щита (без множителей)", min_value=0,value=sp.get("effect_value", 0), key=f"sev{sp['id']}")
                 if sp["action"] in ("shield", "note"):
                     sp["effect_duration"] = st.number_input("Полных раундов (0 — бессрочно)", min_value=0,value=sp.get("effect_duration", 0), key=f"sed{sp['id']}")
                 if sp['action']=='damage':
-                    st.caption(f"Эффекты школы: горение 50% ({kalista_dot_damage(data,'burn')} × 3); проклятие 50% ({kalista_dot_damage(data,'curse')} × 3); слабость 35% (−35%, 2 хода). Повтор сохраняет более сильный ДоТ.")
+                    st.caption(f"Эффекты школы: горение 50% ({kalista_dot_damage(caster,'burn')} × 3); проклятие 50% ({kalista_dot_damage(caster,'curse')} × 3); слабость 35% (−35%, 2 хода). Повтор сохраняет более сильный ДоТ.")
                     if sp['name'] in ('Разряд бездны','Пламя души'):st.caption('Страх: 50% × (1 − сопротивление контролю), пропуск 2 ходов.')
     
                 gives_opts = [None, "pepel", "ten", "both"]
@@ -2219,7 +2218,7 @@ elif page=="Заклинания":
                 sp["gives"] = st.selectbox("Даёт ресурс", gives_opts, index=gi,
                     format_func=lambda x: {None:"Ничего","pepel":"Пепел","ten":"Тень","both":"Оба"}[x], key=f"sg{sp['id']}")
                 if st.button("Удалить заклинание", key=f"sdel{sp['id']}"):
-                    data["spells"].pop(i)
+                    caster["spells"].pop(i)
                     persist_and_rerun()
 
     with st.form("asp"):
@@ -2238,8 +2237,8 @@ elif page=="Заклинания":
         sg = st.selectbox("Даёт", [None, "pepel", "ten", "both"],
             format_func=lambda x: {None:"Ничего","pepel":"Пепел","ten":"Тень","both":"Оба"}[x])
         if st.form_submit_button("Добавить") and sn.strip():
-            nid = max((s.get("id",0) for s in data["spells"]), default=0) + 1
-            data["spells"].append({
+            nid = max((s.get("id",0) for s in caster["spells"]), default=0) + 1
+            caster["spells"].append({
                 "id": nid, "name": sn.strip(), "base": sb, "mana": sm,
                 "school": ss, "desc": sd, "gives": sg, "reach": sr,"range_m":range_m,"area_radius_m":radius,**shape_settings,
                 "cd_max": sc, "cd_left": 0, "dot": None, "range": "Средняя"
@@ -2251,7 +2250,7 @@ elif page=="Заклинания":
 elif page=="Квесты":
     st.subheader('Квесты и заметки')
     from kalista_quest_ui import render_root
-    render_root(data,persist_and_rerun,editable=True)
+    render_root(caster,persist_and_rerun,editable=True)
 
 
 # ===================== КУБИКИ =====================

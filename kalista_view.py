@@ -11,24 +11,24 @@ def show_stats(values):
     cols=st.columns(3)
     for i,(key,value) in enumerate(values):cols[i%3].metric(key,value)
 
-def show_spell_damage(data,spell):
+def show_spell_damage(caster,spell):
     kind=e.spell_action(spell)
     if kind=='damage':
-        dual,soul=e.spell_bonuses(data,spell)
-        damage=__import__('kalista_skills').spell_damage(data,spell,dual,soul)
+        dual,soul=e.spell_bonuses(caster,spell)
+        damage=__import__('kalista_skills').spell_damage(caster,spell,dual,soul)
         critical=round(damage*1.5)
         st.markdown(f"**Урон: {damage} · при крите: {critical}**")
-        st.caption(f"База {spell['base']} · сила заклинаний +{data.get('spell_power',0)*100:g}% · до защиты цели"+(' · на каждую цель' if spell.get('area_radius_m') or spell.get('area_shape')=='cone' else ''))
+        st.caption(f"База {spell['base']} · сила заклинаний +{caster.get('spell_power',0)*100:g}% · до защиты цели"+(' · на каждую цель' if spell.get('area_radius_m') or spell.get('area_shape')=='cone' else ''))
         if spell['name']=='Теневой укол':st.caption('Чистый урон: броня и сопротивления не уменьшают; щит поглощает.')
         elif spell['school']=='Огонь+Тьма':st.caption(f"Огонь {damage/2:g} + Тьма {damage/2:g}; сопротивления считаются отдельно.")
         else:st.caption('Стихия: '+spell['school'])
         if dual or soul:st.caption('В расчёте активны: '+', '.join((['Двойное пламя'] if dual else [])+(['Ритуал Чёрного Пламени'] if soul else [])))
         from kalista_skills import rank
         sr=rank(spell);tier=int(sr>=5)+int(sr>=10);df=1+.2*(sr-1)
-        if 'Огонь' in spell['school']:st.caption(f"Горение: {round(e.kalista_dot_damage(data,'burn')*df)} за тик × {3+tier}, шанс {50+10*tier}%; до сопротивления Огню.")
-        if 'Тьма' in spell['school']:st.caption(f"Проклятие: {round(e.kalista_dot_damage(data,'curse')*df)} за тик × {3+tier}, шанс {50+10*tier}%; до сопротивления Тьме.")
+        if 'Огонь' in spell['school']:st.caption(f"Горение: {round(e.kalista_dot_damage(caster,'burn')*df)} за тик × {3+tier}, шанс {50+10*tier}%; до сопротивления Огню.")
+        if 'Тьма' in spell['school']:st.caption(f"Проклятие: {round(e.kalista_dot_damage(caster,'curse')*df)} за тик × {3+tier}, шанс {50+10*tier}%; до сопротивления Тьме.")
     elif kind=='shield':
-        value=e.shadow_shield_amount(data) if spell['name']=='Покров тьмы' else spell.get('effect_value',0)
+        value=e.shadow_shield_amount(caster) if spell['name']=='Покров тьмы' else spell.get('effect_value',0)
         st.markdown(f'**Щит: {value}**')
     elif kind=='heal':st.markdown(f"**Лечение: {spell.get('effect_value',0)} HP**")
 
@@ -193,15 +193,16 @@ def player_view(section,data,root,commit):
 
 def gm_view(page,data,apply_item,apply_special=None,apply_equip=None,persist=None):
     if editing() or page not in ('Экипировка','Инвентарь','Характеристики','Заклинания','Квесты','Ведущий'):return False
+    caster = e.participant(data, "player")
     st.subheader(page)
     selected=st.selectbox('Редкость предметов',['Все']+list(e.RARITIES),key='root_view_rarity_'+page) if page in ('Экипировка','Инвентарь') else 'Все'
-    if page=='Заклинания':show_book(data['spells'],True,data)
+    if page=='Заклинания':show_book(caster['spells'],True,caster)
     elif page=='Характеристики':
-        show_stats([(n,e.total_stat(data,n)) for n in data['base_stats']]);st.caption(f"Уровень {data['level']} · Свободные очки {data['free_points']}")
-        show_stats([('Броня',data['armor']),('Сила заклинаний',f"+{data['spell_power']*100:.0f}%"),('Инициатива',data['initiative'])])
-        with st.expander('Сопротивления'):show_stats([(x,str(e.effective_defense(data,x))+'%') for x in e.ELEMENTS])
+        show_stats([(n,e.total_stat(caster,n)) for n in caster['base_stats']]);st.caption(f"Уровень {caster['level']} · Свободные очки {caster['free_points']}")
+        show_stats([('Броня',caster['armor']),('Сила заклинаний',f"+{caster['spell_power']*100:.0f}%"),('Инициатива',caster['initiative'])])
+        with st.expander('Сопротивления'):show_stats([(x,str(e.effective_defense(caster,x))+'%') for x in e.ELEMENTS])
         with st.expander('Способности'):
-            for key,x in data['passives'].items():
+            for key,x in caster['passives'].items():
                 st.write(x['name']+' — '+x['desc'])
                 if x.get('type')=='special' and apply_special:
                     allowed,reason=e.special_availability(data,key)
@@ -210,7 +211,7 @@ def gm_view(page,data,apply_item,apply_special=None,apply_equip=None,persist=Non
     elif page=='Экипировка':
         with st.container(key='equipment_cards_root'):
             columns=st.columns(2)
-        for slot_index,(slot,x) in enumerate(data['equipment'].items()):
+        for slot_index,(slot,x) in enumerate(caster['equipment'].items()):
             if selected!='Все' and x.get('rarity','Обычный')!=selected:continue
             with columns[slot_index%2]:
                 with st.container(border=True):
@@ -219,15 +220,15 @@ def gm_view(page,data,apply_item,apply_special=None,apply_equip=None,persist=Non
                     if x['name']:
                         with st.expander('Все свойства · '+x['name']):show_gear(x,root=True)
         with st.expander('Резерв'):
-            for x in data.get('equipment_reserve',[]):
+            for x in caster.get('equipment_reserve',[]):
                 if selected!='Все' and x.get('rarity','Обычный')!=selected:continue
                 gear_summary(x,root=True)
                 with st.expander('Свойства и сравнение · '+x['name']):
                     show_gear(x,root=True);show_comparison(data,x,'player')
                 if apply_equip and st.button('Надеть',key='root_reserve_equip_'+x['id']):apply_equip(x['id'])
     elif page=='Инвентарь':
-        st.caption(f"Золото {data['gold']} · Серебро {data['silver']} · Медь {data['copper']}")
-        for i,x in enumerate(data['inventory']):
+        st.caption(f"Золото {caster['gold']} · Серебро {caster['silver']} · Медь {caster['copper']}")
+        for i,x in enumerate(caster['inventory']):
             if selected!='Все' and x.get('rarity','Обычный')!=selected:continue
             with st.container(border=True):
                 cols=st.columns([4,1]);cols[0].write(f"**{x['name']}** × {x['qty']}")
@@ -236,7 +237,7 @@ def gm_view(page,data,apply_item,apply_special=None,apply_equip=None,persist=Non
                 if x.get('use') and cols[1].button('Применить',key='view_use_'+str(i),disabled=x['qty']<=0 or x['use']['value']<=0):apply_item(x)
     elif page=='Квесты':
         from kalista_quest_ui import render_root
-        render_root(data,editable=False)
+        render_root(caster,editable=False)
     elif page=='Ведущий':
         section=st.radio('Раздел ведущего',['Сцены','NPC','Карты','Записная книжка'],key='gm_section',horizontal=True,label_visibility='collapsed')
         if section=='Карты':
