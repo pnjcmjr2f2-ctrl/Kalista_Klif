@@ -64,8 +64,20 @@ def roll_battle_loot(data,state,fallen):
     batches.append(dict(battle_id=state['id'],items=items))
 
 
+def _prepare_gear(item, owner, level, *, root=False):
+    from kalista_growth import ensure_growth
+
+    validate_rarity(item)
+    if root:
+        power = item.setdefault('spell_power', 0)
+        if isinstance(power, bool) or not isinstance(power, (int, float)) or not math.isfinite(power):
+            raise ValueError('Неверная сила заклинаний предмета')
+    ensure_growth(item, owner, level, root)
+
+
 def assign_loot(data,loot_id,recipient,changes=None):
-    from kalista_engine import migrate, participant
+    from kalista_engine import DEFAULT, participant, validate_item_use, validate_tree
+    from kalista_player_model import ensure_player_sheet
     candidate=deepcopy(data)
     record=next((r for b in candidate.get('loot_batches',[]) for r in b['items'] if r['id']==loot_id),None)
     if not record or record['recipient'] or record['discarded']:raise ValueError('Добыча уже выдана или больше недоступна')
@@ -75,33 +87,63 @@ def assign_loot(data,loot_id,recipient,changes=None):
         item=deepcopy(changes or record['item']);validate_rarity(item)
         if not isinstance(item['qty'],int) or isinstance(item['qty'],bool) or not 1<=item['qty']<=100 or not item['name'].strip():raise ValueError('Укажи название и положительное количество')
         item['name']=item['name'].strip();gear=item.get('gear')
+        character = participant(candidate, recipient)
         if recipient == 'ally':
-            profile = participant(candidate, recipient).get('sheet_profile')
+            profile = character.get('sheet_profile')
             if not profile:
                 raise ValueError('Лист Шеогарата не загружен')
         if gear:
-            if recipient=='ally':
-                for index in range(item['qty']):profile['equipment'].append(dict(id=record['id']+':'+str(index),name=item['name'],slot=gear['slot'],description=item['desc'],rarity=item['rarity'],bonuses=deepcopy(gear['ally_bonuses']),equipped=False))
-            else:
-                for index in range(item['qty']):candidate.setdefault('equipment_reserve',[]).append(dict(id=record['id']+':'+str(index),slot=gear['slot'],name=item['name'],description=item['desc'],rarity=item['rarity'],**deepcopy(gear['root_bonuses'])))
+            for index in range(item['qty']):
+                piece = dict(id=record['id']+':'+str(index), name=item['name'], slot=gear['slot'],
+                             description=item['desc'], rarity=item['rarity'])
+                if recipient == 'ally':
+                    piece.update(bonuses=deepcopy(gear['ally_bonuses']), equipped=False)
+                    _prepare_gear(piece, recipient, profile['level'])
+                    profile['equipment'].append(piece)
+                else:
+                    piece.update(deepcopy(gear['root_bonuses']))
+                    _prepare_gear(piece, recipient, character['level'], root=True)
+                    character.setdefault('equipment_reserve', []).append(piece)
         else:
-            inventory=candidate['inventory'] if recipient=='player' else profile['inventory']
-            copy={k:deepcopy(item[k]) for k in ('name','type','qty','desc','rarity','use')}
-            if recipient=='ally':copy['id']=record['id']
-            inventory.append(copy)
+            copy = {k: deepcopy(item[k]) for k in ('name', 'type', 'qty', 'desc', 'rarity', 'use')}
+            if recipient == 'ally':
+                copy['id'] = record['id']
+                profile['inventory'].append(copy)
+            else:
+                validate_tree(copy, DEFAULT['inventory'][0], 'предмет')
+                validate_item_use(copy['use'])
+                character['inventory'].append(copy)
+        if recipient == 'ally':
+            ensure_player_sheet(character)
         record['item']=item;record['recipient']=recipient
-    candidate=migrate(candidate);data.clear();data.update(candidate)
+    data.clear()
+    data.update(candidate)
 
 
 def equip_root_reserve(data,item_id):
-    from kalista_engine import recalc,migrate
-    candidate=deepcopy(data);reserve=candidate.setdefault('equipment_reserve',[])
+    from kalista_engine import DEFAULT, kalista_dot_damage, participant, recalc, validate_tree
+
+    candidate = deepcopy(data)
+    character = participant(candidate, 'player')
+    reserve = character.setdefault('equipment_reserve', [])
     item=next((x for x in reserve if x['id']==item_id),None)
     if not item:raise ValueError('Предмет уже надет или отсутствует')
     slot=item['slot'];slot='Оружие 1 (посох)' if slot=='Оружие 1' else slot
-    if slot not in candidate['equipment']:raise ValueError('Неизвестная ячейка')
-    old=deepcopy(candidate['equipment'][slot]);reserve.remove(item)
-    if old.get('name'):old.update(id=uuid5(NAMESPACE_URL,item_id+':old:'+old['name']).hex,slot=slot);reserve.append(old)
-    candidate['equipment'][slot]={key:0 for key in ('armor','attack','int','wis','spi','fire','dark','earth','water','air','light')}
-    candidate['equipment'][slot].update({k:deepcopy(v) for k,v in item.items() if k not in ('id','slot')})
-    recalc(candidate);candidate=migrate(candidate);data.clear();data.update(candidate)
+    if slot not in character['equipment']:raise ValueError('Неизвестная ячейка')
+    old = deepcopy(character['equipment'][slot])
+    reserve.remove(item)
+    if old.get('name'):
+        old.update(id=uuid5(NAMESPACE_URL,item_id+':old:'+old['name']).hex,slot=slot)
+        reserve.append(old)
+    equipment = {key: 0 for key in ('armor','attack','int','wis','spi','fire','dark','earth','water','air','light')}
+    equipment.update({k:deepcopy(v) for k,v in item.items() if k not in ('id','slot')})
+    validate_tree(equipment, DEFAULT['equipment'].get(slot, {}), 'экипировка')
+    _prepare_gear(equipment, 'player', character['level'], root=True)
+    character['equipment'][slot] = equipment
+    recalc(candidate)
+    for spell in character['spells']:
+        dot = spell.get('dot')
+        if dot and dot.get('name') in ('Горение', 'Проклятие'):
+            dot['damage'] = kalista_dot_damage(character, 'burn' if dot['name'] == 'Горение' else 'curse')
+    data.clear()
+    data.update(candidate)

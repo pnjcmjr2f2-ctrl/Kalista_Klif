@@ -21,7 +21,9 @@ def factor(a):
     return 1+.35*n
 
 def hero(data, owner, *, campaign_id=None):
-    return data if owner == 'player' else campaign_companion(data, campaign_id=campaign_id)
+    from kalista_engine import participant
+
+    return participant(data, 'player') if owner == 'player' else campaign_companion(data, campaign_id=campaign_id)
 def level(a):return (a.get('sheet_profile') or {}).get('level') or a.get('level') or 1
 def entries(data, owner, *, campaign_id=None):
     return _entries(owner, hero(data, owner, campaign_id=campaign_id))
@@ -55,14 +57,18 @@ def initialize(data, *, campaign_id=None):
 
 def upgrade(data, owner, key, *, campaign_id=None):
     if data['combat_active']:raise ValueError('Улучшение навыков доступно вне боя')
-    actor = hero(data, owner, campaign_id=campaign_id)
-    initialize(data, campaign_id=campaign_id)
+    candidate = deepcopy(data)
+    actor = hero(candidate, owner, campaign_id=campaign_id)
+    initialize(candidate, campaign_id=campaign_id)
     available = dict(_entries(owner, actor))
     if key not in available:raise ValueError('Способность больше не существует')
     r=rank(available[key])
     if r>=10:raise ValueError('Достигнут X ранг')
     if actor['skill_points']<COSTS[r]:raise ValueError('Недостаточно очков навыков')
-    actor['skill_ranks'][key]=r+1;initialize(data, campaign_id=campaign_id)
+    actor['skill_ranks'][key] = r + 1
+    initialize(candidate, campaign_id=campaign_id)
+    data.clear()
+    data.update(candidate)
 
 def distribute(enemy):
     actions=[a for a in enemy['actions'] if not a.get('rule','').startswith('move_') and not a.get('needs_setup')]
@@ -107,14 +113,14 @@ def render(data, owner, path, *, campaign_id=None):
             st.caption(details(item))
             if owner=='player' and key.startswith('spell:'):
                 from kalista_view import show_spell_damage
-                show_spell_damage(data,item)
+                show_spell_damage(actor,item)
             elif owner=='ally' and item.get('kind')=='damage':
                 amount=e.action_amount(actor,item)*item.get('multiplier',1)
                 st.caption(f"Урон: {round(amount)} × {item.get('hits',1)} до защиты цели")
             if r<10:
                 following=deepcopy(item);following['skill_rank']=r+1
                 st.caption(f'Следующий ранг: {details(following)} · цена {COSTS[r]} очк.')
-                if owner=='player' and key.startswith('spell:') and item.get('action','damage')=='damage':st.caption(f'Урон следующего ранга: {spell_damage(data,following)} до защиты цели')
+                if owner=='player' and key.startswith('spell:') and item.get('action','damage')=='damage':st.caption(f'Урон следующего ранга: {spell_damage(actor,following)} до защиты цели')
                 if owner=='ally' and item.get('kind')=='damage':st.caption(f"Урон следующего ранга: {round(e.action_amount(actor,following)*item.get('multiplier',1))} × {item.get('hits',1)} до защиты")
             if st.button('Улучшить',key='skill_buy_'+owner+'_'+key,disabled=r>=10 or actor.get('skill_points',0)<(COSTS[r] if r<10 else 999) or data['combat_active']):
                 try:

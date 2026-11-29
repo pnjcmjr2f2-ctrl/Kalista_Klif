@@ -186,8 +186,9 @@ def recalc_kalista(character):
 
 
 def recalc(d):
-    recalc_kalista(d)
-    if "ally" in d and "spells" in d:
+    caster = participant(d, "player") if "ally" in d else d
+    recalc_kalista(caster)
+    if "ally" in d and "spells" in caster:
         from kalista_skills import initialize
         initialize(d)
 
