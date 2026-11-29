@@ -157,10 +157,12 @@ def save(d, *, retain_draft=False):
         return False
 
 
-def log(msg):
+def log(msg, *, data=None):
+    if data is None:
+        data = st.session_state.data
     ts=datetime.now().strftime("%H:%M:%S")
-    st.session_state.data["combat_log"].insert(0,f"[{ts}] {msg}")
-    st.session_state.data["combat_log"]=st.session_state.data["combat_log"][:80]
+    data["combat_log"].insert(0,f"[{ts}] {msg}")
+    data["combat_log"]=data["combat_log"][:80]
 
 
 # ===================== ОБЩАЯ МЕХАНИКА =====================
@@ -286,8 +288,8 @@ def render_effect_editor(data, token):
         persist_and_rerun()
 
 
-def commit_current(label=None, *, retain_draft=False):
-    data = st.session_state.data
+def commit_current(label=None, *, retain_draft=False, candidate=None):
+    data = st.session_state.data if candidate is None else candidate
     recalc(data)
     observe_mana_reserve(data)
     previous = st.session_state.get("_committed_data", deepcopy(data))
@@ -298,6 +300,8 @@ def commit_current(label=None, *, retain_draft=False):
         new_log = data.get("combat_log", [])
         label = new_log[0].split("] ", 1)[-1] if new_log and new_log != old_log else "Редактирование"
     add_history(st.session_state.setdefault("_undo_history", []), previous, data, label)
+    if candidate is not None:
+        st.session_state.data = data
     st.session_state["_committed_data"] = deepcopy(data)
     return True
 
@@ -645,10 +649,15 @@ def render_party(data):
         st.info('Шеогарат · Драконит · Уровень 17 · HP 440/690 · Ледяная скорбь.')
         st.caption('Загрузка заменит текущего союзника. Действие можно отменить в текущей сессии.')
         if st.button('Загрузить персонажа из листа', key='friend_import', type='primary'):
-            data['ally'] = imported_friend()
-            if data['combat_active']: refresh_turn_order(data)
-            log('В отряд добавлен персонаж из листа')
-            persist_and_rerun('Загрузка персонажа друга')
+            candidate = deepcopy(data)
+            candidate['ally'] = imported_friend()
+            if candidate['combat_active']:
+                refresh_turn_order(candidate)
+            log('В отряд добавлен персонаж из листа', data=candidate)
+            if commit_current('Загрузка персонажа друга', candidate=candidate):
+                st.session_state["_reset_resource_widgets"] = True
+                st.rerun()
+            st.stop()
         render_combatant_card(data, 'ally', 'Текущий союзник')
         return
     render_combatant_card(data, 'ally', 'Персонаж игрока', active=True)
