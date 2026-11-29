@@ -561,9 +561,7 @@ def participant(data, token):
         npc=npc_record(data,token.split(':',1)[1])
         if npc: return npc['combat']
         raise ValueError('NPC больше не существует')
-    if token == "player":
-        return data
-    if token == "ally":
+    if token in ("player", "ally"):
         from kalista_characters import _resolve_legacy_combatant
 
         # Legacy migrations also enumerate participants before creating the registry.
@@ -576,7 +574,7 @@ def participant(data, token):
 
 
 def participants(data):
-    return [("player", data), ("ally", participant(data, "ally"))] + [
+    return [(token, participant(data, token)) for token in ("player", "ally")] + [
         (f"enemy:{enemy['id']}", enemy) for enemy in data["enemies"]]
 
 
@@ -845,25 +843,24 @@ def begin_actor_turn(data):
     data["turn_serial"] = data.get("turn_serial", 0) + 1
     data["turn_actions"] = []
     invalidate_player_requests(data,'Ход завершён; предложи действие в актуальном ходе')
-    if actor:
-        combatant = actor_target(data, actor)
-        if combatant:
-            combatant['movement_used']=False
-            combatant['defensive_stance']=False
-        for ability in (combatant or {}).get("actions", []):
+    combatant = actor_target(data, actor) if actor else None
+    if combatant is not None:
+        combatant['movement_used']=False
+        combatant['defensive_stance']=False
+        for ability in combatant.get("actions", []):
             ability["cooldown_left"] = max(0, ability.get("cooldown_left", 0) - 1)
     messages=[]
-    if actor and actor['kind']=='player':
-        data['player_turns_started']=data.get('player_turns_started',0)+1
-        if data.get('ten_invis'):
-            data['ten_invis_turn_starts_left']-=1
-            if data['ten_invis_turn_starts_left']==0:
-                data['ten_invis']=False
+    if combatant is not None and actor_token(actor) == 'player':
+        combatant['player_turns_started']=combatant.get('player_turns_started',0)+1
+        if combatant.get('ten_invis'):
+            combatant['ten_invis_turn_starts_left']-=1
+            if combatant['ten_invis_turn_starts_left']==0:
+                combatant['ten_invis']=False
                 messages.append('Невидимость спала: начало 3-го хода Калисты после активации')
-        if data.get('ten_resist_boost',0)>0:
-            data['ten_resist_boost']-=1
-            if data['ten_resist_boost']==0:messages.append('Сопротивления Тени истекли: начало 3-го хода Калисты после активации')
-    if actor and any(e['kind'] in ('fear','freeze') for e in (combatant or {}).get('effects',[])):
+        if combatant.get('ten_resist_boost',0)>0:
+            combatant['ten_resist_boost']-=1
+            if combatant['ten_resist_boost']==0:messages.append('Сопротивления Тени истекли: начало 3-го хода Калисты после активации')
+    if combatant is not None and any(e['kind'] in ('fear','freeze') for e in combatant.get('effects', [])):
         message=f"{combatant['name']}: пропускает ход — страх или заморозка"
         record_turn_action(data,actor_token(actor),'Страх',combatant['name'],message,counts=False)
         return messages+[message]+advance_turn(data)
@@ -872,10 +869,11 @@ def begin_actor_turn(data):
 
 def finish_round(data):
     completed = data["round"]
-    messages = tick_mana_regeneration(data)
+    caster = participant(data, "player")
+    messages = tick_mana_regeneration(caster)
     for _, target in participants(data):
         messages.extend(tick_round_effects(target, completed))
-    for spell in data["spells"]:
+    for spell in caster["spells"]:
         if spell["cd_left"] > 0:
             spell["cd_left"] -= 1
     data["round"] += 1
