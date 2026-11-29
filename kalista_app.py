@@ -1539,8 +1539,8 @@ def render_loot(data):
             with st.expander(rarity_label(original)+' · '+original['name']+f" ×{original['qty']}",expanded=index==0):
                 st.caption('Источник: '+record['enemy'])
                 item=deepcopy(original)
-                recipients=['player']+(['ally'] if data['ally'].get('sheet_profile') else [])
-                recipient=st.selectbox('Получатель',recipients,format_func=lambda t:data['name'] if t=='player' else data['ally']['name'],key=prefix+'_recipient')
+                recipients=['player']+(['ally'] if participant(data, 'ally').get('sheet_profile') else [])
+                recipient=st.selectbox('Получатель',recipients,format_func=lambda t:data['name'] if t=='player' else participant(data, 'ally')['name'],key=prefix+'_recipient')
                 if editing():
                     with st.expander('Изменить свойства перед выдачей'):
                         item['name']=st.text_input('Название предмета',item['name'],key=prefix+'_name')
@@ -1559,7 +1559,7 @@ def render_loot(data):
                     displayed=dict(name=item['name'],rarity=item['rarity'],description='',bonuses=item['gear']['ally_bonuses'])
                     show_gear(displayed)
                     if item['rarity']=='Легендарный':
-                        level=data['level'] if recipient=='player' else data['ally']['sheet_profile']['level']
+                        level=data['level'] if recipient=='player' else participant(data, 'ally')['sheet_profile']['level']
                         st.caption(f'При выдаче привяжется к выбранному владельцу на уровне {level}; рост +2% исходных бонусов за уровень.')
                     show_comparison(data,item,recipient,loot=True)
                 elif item.get('use'):
@@ -1576,7 +1576,7 @@ def render_loot(data):
         if completed:
             with st.expander('История выдачи добычи'):
                 for record in reversed(completed):
-                    name=data['name'] if record['recipient']=='player' else data['ally']['name']
+                    name=data['name'] if record['recipient']=='player' else participant(data, 'ally')['name']
                     status='Не выдано' if record['discarded'] else 'Выдано: '+name
                     st.write(record['item']['name']+' · '+status)
         if not pending:st.caption('Вся добыча распределена')

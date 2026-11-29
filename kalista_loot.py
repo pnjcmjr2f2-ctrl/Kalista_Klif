@@ -65,7 +65,7 @@ def roll_battle_loot(data,state,fallen):
 
 
 def assign_loot(data,loot_id,recipient,changes=None):
-    from kalista_engine import migrate
+    from kalista_engine import migrate, participant
     candidate=deepcopy(data)
     record=next((r for b in candidate.get('loot_batches',[]) for r in b['items'] if r['id']==loot_id),None)
     if not record or record['recipient'] or record['discarded']:raise ValueError('Добыча уже выдана или больше недоступна')
@@ -75,15 +75,17 @@ def assign_loot(data,loot_id,recipient,changes=None):
         item=deepcopy(changes or record['item']);validate_rarity(item)
         if not isinstance(item['qty'],int) or isinstance(item['qty'],bool) or not 1<=item['qty']<=100 or not item['name'].strip():raise ValueError('Укажи название и положительное количество')
         item['name']=item['name'].strip();gear=item.get('gear')
+        if recipient == 'ally':
+            profile = participant(candidate, recipient).get('sheet_profile')
+            if not profile:
+                raise ValueError('Лист Шеогарата не загружен')
         if gear:
             if recipient=='ally':
-                p=candidate['ally'].get('sheet_profile')
-                if not p:raise ValueError('Лист Шеогарата не загружен')
-                for index in range(item['qty']):p['equipment'].append(dict(id=record['id']+':'+str(index),name=item['name'],slot=gear['slot'],description=item['desc'],rarity=item['rarity'],bonuses=deepcopy(gear['ally_bonuses']),equipped=False))
+                for index in range(item['qty']):profile['equipment'].append(dict(id=record['id']+':'+str(index),name=item['name'],slot=gear['slot'],description=item['desc'],rarity=item['rarity'],bonuses=deepcopy(gear['ally_bonuses']),equipped=False))
             else:
                 for index in range(item['qty']):candidate.setdefault('equipment_reserve',[]).append(dict(id=record['id']+':'+str(index),slot=gear['slot'],name=item['name'],description=item['desc'],rarity=item['rarity'],**deepcopy(gear['root_bonuses'])))
         else:
-            inventory=candidate['inventory'] if recipient=='player' else candidate['ally']['sheet_profile']['inventory']
+            inventory=candidate['inventory'] if recipient=='player' else profile['inventory']
             copy={k:deepcopy(item[k]) for k in ('name','type','qty','desc','rarity','use')}
             if recipient=='ally':copy['id']=record['id']
             inventory.append(copy)
