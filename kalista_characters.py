@@ -1,8 +1,10 @@
 """Validate campaign character references and read their current metadata."""
 
+import json
 from dataclasses import dataclass
+from uuid import UUID
 
-from kalista_engine import participant
+from kalista_engine import DEFAULT, participant, validate_tree
 
 
 @dataclass(frozen=True)
@@ -75,7 +77,7 @@ def _character_entries(data: dict, *, required: bool = False) -> list[dict]:
 
         try:
             name = participant(data, token)["name"]
-        except (KeyError, ValueError) as exc:
+        except (KeyError, TypeError, ValueError) as exc:
             raise ValueError("В реестре есть ссылка на отсутствующего персонажа") from exc
         if not isinstance(name, str):
             raise ValueError("В реестре есть ссылка на персонажа с неверным именем")
@@ -113,3 +115,73 @@ def get_character(data: dict, character_id: str) -> CharacterInfo:
         if character.character_id == character_id:
             return character
     raise KeyError(character_id)
+
+
+def _ally_reference(data: dict, character_id: str) -> dict:
+    if not isinstance(data, dict):
+        raise ValueError("Состояние кампании должно быть объектом")
+    for entry in _character_entries(data, required=True):
+        if entry["character_id"] == character_id and entry["legacy_slot"] == ["ally"]:
+            return entry
+    raise ValueError("ID не принадлежит персонажу из слота ally")
+
+
+def _copy_ally(ally: dict) -> dict:
+    if not isinstance(ally, dict) or not DEFAULT["ally"].keys() <= ally.keys():
+        raise ValueError("Неполные данные персонажа ally")
+    validate_tree(ally, DEFAULT["ally"], "ally")
+    validate_tree(ally, {
+        "actions": [{}], "effects": [{}], "skill_ranks": {}, "skill_points": 0,
+        "sheet_profile": {
+            "race": "", "class": "", "biography": "", "level": 0, "xp": 0,
+            "stats": {}, "inventory": [{}], "equipment": [{}], "currency": {}, "quests": [{}],
+        },
+    }, "ally")
+    try:
+        copied = json.loads(json.dumps(ally, ensure_ascii=False, allow_nan=False))
+        if copied != ally:
+            raise ValueError("JSON изменяет тип поля")
+    except (TypeError, ValueError, RecursionError) as exc:
+        raise ValueError("Данные ally нельзя сериализовать в JSON без потерь") from exc
+    return copied
+
+
+def get_ally_state(data: dict, character_id: str) -> dict:
+    """Read a detached copy of the ally referenced by the campaign registry."""
+    _ally_reference(data, character_id)
+    return _copy_ally(data["ally"])
+
+
+def _validate_campaign_id(campaign_id: str | None) -> None:
+    if campaign_id is None:
+        return  # The original campaign has no UUID.
+    if isinstance(campaign_id, str):
+        try:
+            parsed = UUID(campaign_id)
+        except ValueError:
+            pass
+        else:
+            if parsed.version == 4 and parsed.hex == campaign_id:
+                return
+    raise ValueError("Неверный ID кампании")
+
+
+def export_ally(data: dict, character_id: str, *, campaign_id: str | None) -> dict:
+    """Make a detached record labeled with the caller's current campaign ID."""
+    _validate_campaign_id(campaign_id)
+    return {
+        "character_id": character_id,
+        "campaign_id": campaign_id,
+        "state": get_ally_state(data, character_id),
+    }
+
+
+def ally_from_record(data: dict, record: dict, *, campaign_id: str | None) -> dict:
+    """Validate a record against the destination registry and return its ally payload."""
+    _validate_campaign_id(campaign_id)
+    if not isinstance(record, dict) or set(record) != {"character_id", "campaign_id", "state"}:
+        raise ValueError("Неверная структура записи персонажа")
+    if record["campaign_id"] != campaign_id:
+        raise ValueError("Запись персонажа принадлежит другой кампании")
+    _ally_reference(data, record["character_id"])
+    return _copy_ally(record["state"])
