@@ -4,8 +4,6 @@ import json
 from dataclasses import dataclass
 from uuid import UUID
 
-from kalista_engine import DEFAULT, participant, validate_tree
-
 
 @dataclass(frozen=True)
 class CharacterInfo:
@@ -78,13 +76,6 @@ def _character_entries(data: dict, *, required: bool = False) -> list[dict]:
         elif entry["legacy_slot"] is not None:
             raise ValueError("Неизвестное расположение исходного персонажа")
 
-        try:
-            name = participant(data, token)["name"]
-        except (KeyError, TypeError, ValueError) as exc:
-            raise ValueError("В реестре есть ссылка на отсутствующего персонажа") from exc
-        if not isinstance(name, str):
-            raise ValueError("В реестре есть ссылка на персонажа с неверным именем")
-
         ids.add(character_id)
         tokens.add(token)
 
@@ -93,9 +84,49 @@ def _character_entries(data: dict, *, required: bool = False) -> list[dict]:
     return entries
 
 
+def _legacy_target(data: dict, entry: dict) -> dict:
+    target = data
+    for slot in entry["legacy_slot"]:
+        target = target.get(slot)
+        if not isinstance(target, dict):
+            raise ValueError("В реестре есть ссылка на отсутствующего персонажа")
+    return target
+
+
+def _entry_name(data: dict, entry: dict) -> str:
+    try:
+        if entry["legacy_slot"] is None:
+            # Non-legacy entries can still describe existing enemies and NPCs.
+            from kalista_engine import participant
+
+            target = participant(data, entry["combat_token"])
+        else:
+            target = _legacy_target(data, entry)
+        name = target["name"]
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError("В реестре есть ссылка на отсутствующего персонажа") from exc
+    if not isinstance(name, str):
+        raise ValueError("В реестре есть ссылка на персонажа с неверным именем")
+    return name
+
+
+def _resolve_legacy_combatant(data: dict, combat_token: str, *, required: bool) -> dict:
+    """Resolve a legacy combat token within the supplied state, without engine calls."""
+    for entry in _character_entries(data, required=required):
+        if entry["combat_token"] == combat_token and entry["legacy_slot"] is not None:
+            target = _legacy_target(data, entry)
+            if not isinstance(target.get("name"), str):
+                raise ValueError("В реестре есть ссылка на персонажа с неверным именем")
+            return target
+    raise ValueError("Боевой токен не связан с исходным персонажем")
+
+
 def initialize_character_registry(data: dict, *, required: bool = False) -> None:
     """Validate references and add the registry to an in-memory migrated state."""
-    data[REGISTRY_FIELD] = _character_entries(data, required=required)
+    entries = _character_entries(data, required=required)
+    for entry in entries:
+        _entry_name(data, entry)
+    data[REGISTRY_FIELD] = entries
 
 
 def list_characters(data: dict) -> tuple[CharacterInfo, ...]:
@@ -103,7 +134,7 @@ def list_characters(data: dict) -> tuple[CharacterInfo, ...]:
     return tuple(
         CharacterInfo(
             character_id=entry["character_id"],
-            name=participant(data, entry["combat_token"])["name"],
+            name=_entry_name(data, entry),
             controller_role=entry["controller_role"],
             combat_token=entry["combat_token"],
             legacy_slot=None if entry["legacy_slot"] is None else tuple(entry["legacy_slot"]),
@@ -123,13 +154,14 @@ def get_character(data: dict, character_id: str) -> CharacterInfo:
 def _resolve_ally(data: dict, character_id: str) -> dict:
     if not isinstance(data, dict):
         raise ValueError("Состояние кампании должно быть объектом")
-    for entry in _character_entries(data, required=True):
-        if entry["character_id"] == character_id and entry["legacy_slot"] == ["ally"]:
-            return participant(data, entry["combat_token"])
-    raise ValueError("ID не принадлежит персонажу из слота ally")
+    if character_id != COMPANION_ID:
+        raise ValueError("ID не принадлежит персонажу из слота ally")
+    return _resolve_legacy_combatant(data, _LEGACY_CHARACTERS[character_id][1], required=True)
 
 
 def _copy_ally(ally: dict) -> dict:
+    from kalista_engine import DEFAULT, validate_tree
+
     if not isinstance(ally, dict) or not DEFAULT["ally"].keys() <= ally.keys():
         raise ValueError("Неполные данные персонажа ally")
     validate_tree(ally, DEFAULT["ally"], "ally")

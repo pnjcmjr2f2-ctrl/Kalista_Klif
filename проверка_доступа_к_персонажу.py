@@ -2,11 +2,15 @@ from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase, main
+from unittest.mock import patch
 from uuid import uuid4
 
 from kalista_campaigns import CampaignSelection, campaign_save_path, create_campaign
 from kalista_characters import REGISTRY_FIELD, get_mutable_character
-from kalista_engine import DEFAULT, actor_target, actor_token, imported_friend, migrate, start_combat
+from kalista_engine import (
+    DEFAULT, actor_target, actor_token, apply_damage, apply_healing, imported_friend,
+    migrate, participant, participants, start_combat,
+)
 from kalista_storage import read_state, write_state
 
 
@@ -94,6 +98,64 @@ class MutableCharacterTests(TestCase):
             )
             self.assertEqual(saved_ally, ally)
             self.assertIs(actor_target(reopened, actor), saved_ally)
+
+    def test_combat_lookup_and_hp_changes_share_the_registered_object(self):
+        with patch("kalista_engine.participant", side_effect=AssertionError("Recursive lookup")):
+            self.assertIs(participant(self.data, "ally"), self.resolve())
+        self.assertIs(participant(self.data, "player"), self.data)
+        roster = dict(participants(self.data))
+        self.assertIs(roster["player"], self.data)
+        self.assertIs(roster["ally"], self.data["ally"])
+        hp = roster["ally"]["hp"]
+        apply_damage(participant(self.data, "ally"), 15, final=True)
+        self.assertEqual(self.data["ally"]["hp"], hp - 15)
+        apply_healing(participant(self.data, "ally"), 6)
+        self.assertEqual(self.resolve()["hp"], hp - 9)
+
+    def test_matching_character_ids_do_not_mix_campaigns(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            first = create_campaign(root, self.data)
+            second = create_campaign(root, self.data)
+            first_data, _ = read_state(campaign_save_path(root, first))
+            second_data, _ = read_state(campaign_save_path(root, second))
+            first_ally = participant(first_data, "ally")
+            second_ally = participant(second_data, "ally")
+            self.assertIsNot(first_ally, second_ally)
+            first_ally["hp"] -= 12
+            self.assertEqual(second_ally["hp"], self.data["ally"]["hp"])
+            self.assertIs(get_mutable_character(
+                first_data, self.character_id,
+                state_campaign_id=first, active_campaign_id=first,
+            ), first_ally)
+            with self.assertRaisesRegex(ValueError, "другой кампании"):
+                get_mutable_character(
+                    first_data, self.character_id,
+                    state_campaign_id=first, active_campaign_id=second,
+                )
+
+    def test_invalid_registry_cannot_fall_back_to_ally(self):
+        broken = deepcopy(self.data)
+        broken[REGISTRY_FIELD][1]["legacy_slot"] = []
+        with self.assertRaisesRegex(ValueError, "Неверная ссылка"):
+            participant(broken, "ally")
+        del broken[REGISTRY_FIELD]
+        with self.assertRaisesRegex(ValueError, "отсутствует реестр"):
+            participants(broken)
+
+    def test_old_save_migrates_without_changing_its_source_data(self):
+        old = deepcopy(self.data)
+        old["schema_version"] = 31
+        del old[REGISTRY_FIELD]
+        old_data = deepcopy(old)
+        migrated = migrate(old)
+        self.assertEqual(old, old_data)
+        self.assertEqual(migrated["schema_version"], 32)
+        self.assertIs(participant(migrated, "ally"), migrated["ally"])
+        self.assertEqual(migrated["ally"], old_data["ally"])
+        # The earliest supported migration enumerates combatants before building the registry.
+        earliest = migrate(deepcopy(DEFAULT))
+        self.assertIs(participant(earliest, "ally"), earliest["ally"])
 
     def test_unknown_or_missing_character_has_no_fallback(self):
         before = deepcopy(self.data)

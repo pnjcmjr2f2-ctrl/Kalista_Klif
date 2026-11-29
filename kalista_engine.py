@@ -559,7 +559,10 @@ def participant(data, token):
     if token == "player":
         return data
     if token == "ally":
-        return data["ally"]
+        from kalista_characters import _resolve_legacy_combatant
+
+        # Legacy migrations also enumerate participants before creating the registry.
+        return _resolve_legacy_combatant(data, token, required=data.get("schema_version", 5) >= 32)
     if isinstance(token, str) and token.startswith("enemy:"):
         for enemy in data["enemies"]:
             if token == f"enemy:{enemy['id']}":
@@ -568,7 +571,7 @@ def participant(data, token):
 
 
 def participants(data):
-    return [("player", data), ("ally", data["ally"])] + [
+    return [("player", data), ("ally", participant(data, "ally"))] + [
         (f"enemy:{enemy['id']}", enemy) for enemy in data["enemies"]]
 
 
