@@ -4,6 +4,8 @@ import json
 from dataclasses import dataclass
 from uuid import UUID
 
+from kalista_character_fields import KALISTA_ROOT_FIELDS
+
 
 @dataclass(frozen=True)
 class CharacterInfo:
@@ -20,12 +22,13 @@ class CharacterInfo:
     legacy_slot: tuple[str, ...] | None
 
 
+HERO_ID = "legacy:hero"
 COMPANION_ID = "legacy:companion"
 
 
 # Character ID -> (controller role, combat token, legacy slot)
 _LEGACY_CHARACTERS = {
-    "legacy:hero": ("gm", "player", ()),
+    HERO_ID: ("gm", "player", ()),
     COMPANION_ID: ("player", "ally", ("ally",)),
 }
 
@@ -242,3 +245,54 @@ def ally_from_record(data: dict, record: dict, *, campaign_id: str | None) -> di
         raise ValueError("Запись персонажа принадлежит другой кампании")
     _resolve_ally(data, record["character_id"])
     return _copy_ally(record["state"])
+
+
+def _copy_kalista_state(value: dict) -> dict:
+    try:
+        copied = json.loads(json.dumps(value, ensure_ascii=False, allow_nan=False))
+        if copied != value:
+            raise ValueError("JSON изменяет тип поля")
+    except (TypeError, ValueError, RecursionError) as exc:
+        raise ValueError("Данные Калисты и кампании должны сохраняться в JSON без потерь") from exc
+    return copied
+
+
+def _validate_kalista_state(state: dict) -> None:
+    from kalista_engine import DEFAULT, validate_tree
+
+    if state.get("schema_version") != 32:
+        raise ValueError("Для выделения Калисты требуется сохранение схемы 32")
+    _character_entries(state, required=True)
+    if not DEFAULT.keys() <= state.keys():
+        raise ValueError("В состоянии кампании отсутствуют обязательные поля")
+    template = dict(DEFAULT, effects=[{}], actions=[{}], equipment_reserve=[{}],
+                    skill_ranks={}, skill_points=0)
+    validate_tree(state, template)
+
+
+def extract_kalista(state: dict) -> tuple[dict, dict]:
+    """Return a detached character record and the remaining schema-32 root."""
+    if not isinstance(state, dict):
+        raise ValueError("Состояние кампании должно быть объектом")
+    copied = _copy_kalista_state(state)
+    _validate_kalista_state(copied)
+    fields = {key: copied.pop(key) for key in state if key in KALISTA_ROOT_FIELDS["character"]}
+    return {"character_id": HERO_ID, "fields": fields}, copied
+
+
+def restore_kalista(record: dict, remainder: dict) -> dict:
+    """Rebuild root data by value, without recalculating or changing either input."""
+    if (not isinstance(record, dict) or set(record) != {"character_id", "fields"}
+            or record["character_id"] != HERO_ID or not isinstance(record["fields"], dict)):
+        raise ValueError("Неверная запись Калисты")
+    if not isinstance(remainder, dict):
+        raise ValueError("Остаток состояния кампании должен быть объектом")
+    fields = record["fields"]
+    if fields.keys() & remainder.keys():
+        raise ValueError("Конфликт корневых ключей при восстановлении Калисты")
+    owned = KALISTA_ROOT_FIELDS["character"]
+    if fields.keys() - owned or remainder.keys() & owned:
+        raise ValueError("Поля Калисты находятся не в той части состояния")
+    state = _copy_kalista_state({**remainder, **fields})
+    _validate_kalista_state(state)
+    return state
