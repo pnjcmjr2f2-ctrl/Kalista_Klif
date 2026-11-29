@@ -27,7 +27,7 @@ from kalista_campaigns import (
 )
 from kalista_storage import read_state, write_state, StaleState, create_snapshot, list_snapshots, restore_snapshot, undo_entries
 from kalista_engine import (
-    DAMAGE_TYPES, DEFAULT, EFFECT_KINDS, ELEMENTS, MAX_LEVEL,
+    CURRENT_SCHEMA_VERSION, DAMAGE_TYPES, DEFAULT, EFFECT_KINDS, ELEMENTS, MAX_LEVEL,
     RARITIES, action_amount, action_template, activate_scene, activate_shadow_invisibility,
     activate_shadow_resistance, activate_special, actor_target, actor_token, add_effect,
     add_history, add_npc_to_battle, advance_turn, apply_damage, apply_healing,
@@ -1868,7 +1868,9 @@ if "data" not in st.session_state:
     st.session_state.data=load()
     recalc(st.session_state.data)
 data=st.session_state.data
-if data.get("schema_version", 5) < 31:
+if data.get("schema_version", 5) < CURRENT_SCHEMA_VERSION:
+    if st.session_state.get("_committed_data") == data:
+        st.session_state.pop("_committed_data")
     data = migrate(data)
     st.session_state.data = data
 if st.session_state.pop("_reset_resource_widgets", False):

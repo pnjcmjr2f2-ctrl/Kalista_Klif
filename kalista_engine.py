@@ -11,6 +11,8 @@ from kalista_growth import ensure_growth,effective_item,bind_registry
 from kalista_shapes import is_area,check_area_aim,shape_targets
 from kalista_map import ensure_positions,separation,validate_ability,check_point_range,move,point
 
+CURRENT_SCHEMA_VERSION = 32
+
 ELEMENTS = ["Огонь", "Земля", "Вода", "Воздух", "Тьма", "Свет"]
 
 
@@ -246,7 +248,8 @@ def validate_tree(value, template, path="сохранение"):
 
 def migrate(saved):
     validate_tree(saved, DEFAULT)
-    if saved.get("schema_version", 5) not in (5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31):
+    version = saved.get("schema_version", 5)
+    if version not in range(5, CURRENT_SCHEMA_VERSION + 1):
         raise ValueError("Версия сохранения не поддерживается")
     data = merge_defaults(DEFAULT, saved)
     if data["name"] in ("Калист", "Калист Клиф"):
@@ -515,7 +518,9 @@ def migrate(saved):
         for enemy in data['enemies']:distribute(enemy)
     from kalista_skills import initialize
     initialize(data)
-    data["schema_version"] = 31
+    from kalista_characters import initialize_character_registry
+    initialize_character_registry(data, required=version >= 32)
+    data["schema_version"] = CURRENT_SCHEMA_VERSION
     return data
 
 
