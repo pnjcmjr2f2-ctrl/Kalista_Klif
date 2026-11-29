@@ -1,4 +1,4 @@
-"""Local, user-started SSH tunnel launcher; only forwards Kalista's HTTP port."""
+"""Local, user-started SSH tunnel launcher; only forwards the Chronicle RPG Atlas HTTP port."""
 from pathlib import Path
 import json,os,re,signal,subprocess,sys,time,urllib.request,webbrowser
 ROOT=Path(__file__).resolve().parent
@@ -43,7 +43,7 @@ def worker():
                 match=re.search(r'https://[a-zA-Z0-9.-]+\.(?:lhr\.life|lhr\.rocks)',line)
                 if match:
                     state['url']=match[0];STATE.write_text(json.dumps(state))
-                    LINK.write_text('Калиста — временная онлайн-ссылка\n\n'+match[0]+'\n\nВход по прежним ключам. Другу передавайте только ключ игрока.\nКомпьютер и VPN должны работать. Не закрывайте крышку ноутбука.\nАдрес может измениться после повторного запуска или отключения сервиса.\nОстановить внешний доступ: Остановить-онлайн.command.\n')
+                    LINK.write_text('Chronicle RPG Atlas · временная онлайн-ссылка\n\n'+match[0]+'\n\nВход по прежним ключам. Другу передавайте только ключ игрока.\nКомпьютер и VPN должны работать. Не закрывайте крышку ноутбука.\nАдрес может измениться после повторного запуска или отключения сервиса.\nОстановить внешний доступ: Остановить-онлайн.command.\n')
                     LINK.chmod(0o600)
         process.wait()
     finally:
@@ -60,9 +60,9 @@ def local_address():
 
 def show_addresses(current):
     connected=bool(current.get('pid') and alive(current['pid']) and current.get('url'))
-    url=current.get('url') if connected else 'Выключен — запусти ярлык «Калиста — включить онлайн»'
+    url=current.get('url') if connected else 'Выключен. Запусти Запустить-онлайн.command.'
     local=local_address()
-    output=('КАЛИСТА — ДОСТУП К ИГРЕ\n\n'
+    output=('Chronicle RPG Atlas · доступ к игре\n\n'
             'ДРУГУ ЧЕРЕЗ ИНТЕРНЕТ:\n'+url+'\n\n'
             'В ТОЙ ЖЕ WI-FI СЕТИ:\n'+local+'\n\n'
             'НА ЭТОМ КОМПЬЮТЕРЕ:\nhttp://127.0.0.1:8501/\n\n'
@@ -71,7 +71,7 @@ def show_addresses(current):
             'После нового запуска ссылка может измениться.\n'
             'Компьютер и VPN должны работать; крышку ноутбука не закрывай.\n'
             'Закрытие этого окна не останавливает игру или туннель.\n'
-            'Чтобы отключить интернет-доступ, открой ярлык «Калиста — выключить онлайн».\n')
+            'Чтобы отключить интернет-доступ, открой Остановить-онлайн.command.\n')
     LINK.write_text(output);LINK.chmod(0o600);print(output,flush=True)
     return url if connected else None
 
@@ -89,7 +89,7 @@ def main():
         print('Внешний доступ остановлен. Локальная игра продолжает работать.\n',flush=True)
         show_addresses({});return
     if action=='status':show_addresses(old);return
-    print('Запускаю Калисту и соединение с интернетом…',flush=True)
+    print('Запускаю Chronicle RPG Atlas и соединение с интернетом…',flush=True)
     if not old.get('pid') or not alive(old['pid']):
         with (RUN/'launcher.log').open('a') as log:subprocess.Popen([str(PYTHON),str(Path(__file__).resolve()),'worker'],stdin=subprocess.DEVNULL,stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
     for _ in range(60):

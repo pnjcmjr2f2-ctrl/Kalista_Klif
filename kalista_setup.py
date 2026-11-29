@@ -29,7 +29,7 @@ try:
             connection.connect(('192.0.2.1',80));address=connection.getsockname()[0]
 except OSError: pass
 instructions=root/'Доступ-к-игре.txt'
-instructions.write_text(f'''Калиста — доступ к игровому столу
+instructions.write_text(f'''Chronicle RPG Atlas · доступ к игровому столу
 
 На этом компьютере: http://127.0.0.1:8501
 Телефон и компьютер должны быть в одной Wi-Fi / локальной сети.

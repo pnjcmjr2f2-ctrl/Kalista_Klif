@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Калиста Клиф — v49 · полный лист игрока
+Chronicle RPG Atlas · полный лист игрока
 Ручное ведение НРИ, очередь ходов, эффекты, щиты, лечение и 6 стихий
 """
 
@@ -55,7 +55,9 @@ PROJECT_DIR = Path(__file__).resolve().parent
 CAMPAIGNS = CampaignSelection(PROJECT_DIR / "kalista_save.json", PROJECT_DIR / "campaigns")
 PORTRAIT_FILE = Path(__file__).parent / "assets" / "kalista-portrait.png"
 
-st.set_page_config(page_title="✧ Калиста Клиф ✧", page_icon="🔥", layout="wide", initial_sidebar_state="expanded")
+APP_TITLE = "Chronicle RPG Atlas"
+
+st.set_page_config(page_title=APP_TITLE, page_icon="🔥", layout="wide", initial_sidebar_state="expanded")
 st.markdown(THEME, unsafe_allow_html=True)
 
 # ===================== DEFAULT =====================
@@ -1459,7 +1461,7 @@ def require_access():
         st.error('Доступ не настроен. Запусти программу через локальный файл запуска, который создаёт ключи доступа.')
         st.stop()
     if st.session_state.get('_role') in ('gm','player'): return st.session_state['_role']
-    st.markdown("<div class='main-title'>Калиста · игровой стол</div>",unsafe_allow_html=True)
+    st.markdown(f"<div class='main-title'>{APP_TITLE}</div>", unsafe_allow_html=True)
     st.caption('Ведущий и игрок входят с разными ключами.')
     if time.time() < st.session_state.get('_login_after',0):
         st.warning('Подожди несколько секунд перед следующей попыткой');st.stop()
@@ -1646,7 +1648,6 @@ def render_campaign_selector(data):
         return f"{registered[value].name} · {value}"
 
     with st.expander('Кампания'):
-        st.caption('Активная кампания: ' + label(current_choice))
         if not campaign_switch_ready(data):
             return has_pending_changes()
 
@@ -1825,6 +1826,22 @@ def render_sidebar_status():
         if actor: st.info(f"Ход: {actor['name']}")
 
 
+def render_sidebar_title():
+    st.markdown(f"<div class='main-title' style='font-size:1.35rem'>{APP_TITLE}</div>", unsafe_allow_html=True)
+    campaign_id = st.session_state['_active_campaign'].campaign_id
+    name = "Калиста"
+    if campaign_id is not None:
+        name = campaign_id
+        try:
+            name = next((info.name for info in campaign_catalog(CAMPAIGNS.root)
+                         if info.campaign_id == campaign_id), campaign_id)
+        except (OSError, ValueError):
+            # The active save was already validated. An unrelated catalog error
+            # should not hide the ID of the campaign this session is using.
+            pass
+    st.caption(f"Активная кампания: {name}")
+
+
 # ===================== INIT =====================
 role = require_access()
 sync_campaign()
@@ -1837,7 +1854,7 @@ if role == 'player':
     </style>''',unsafe_allow_html=True)
     if st.session_state.get('player_section')=='Действия':st.session_state['player_section']='Бой'
     with st.sidebar:
-        st.markdown("<div class='main-title' style='font-size:1.35rem'>✧ Шеогарат</div>",unsafe_allow_html=True)
+        render_sidebar_title()
         st.radio('Меню персонажа',PLAYER_SECTIONS,key='player_section',label_visibility='collapsed')
         st.toggle('Режим редактирования',key='_edit_mode',help='Показывает поля настройки персонажа. Игровые действия доступны и без него.')
         st.divider()
@@ -1878,7 +1895,7 @@ for pending, selected, search in (("_gm_select_scene", "gm_scene_selected", "gm_
 
 # ===================== SIDEBAR =====================
 with st.sidebar:
-    st.markdown("<div class='main-title' style='font-size:1.35rem'>✧ Калиста</div>", unsafe_allow_html=True)
+    render_sidebar_title()
     render_sidebar_status()
     skip_automatic_save = False
     if st.session_state.get('page') != 'Управление кампаниями':
