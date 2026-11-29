@@ -58,7 +58,8 @@ def tiles(values):
 
 def overview(data,root):
     a=data['ally'];p=a['sheet_profile']
-    portrait=p['portrait_url'] or (str(Path(root)/'assets'/'sheogarat-portrait.webp') if (Path(root)/'assets'/'sheogarat-portrait.webp').is_file() else '')
+    default_portrait = Path(__file__).resolve().parent / 'assets' / 'sheogarat-portrait.webp'
+    portrait = p['portrait_url'] or (str(default_portrait) if default_portrait.is_file() else '')
     if portrait:
         try:st.image(portrait,width=180)
         except Exception:st.caption('Портрет не загрузился')

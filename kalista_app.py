@@ -17,8 +17,10 @@ from html import escape
 from datetime import datetime
 from pathlib import Path
 from copy import deepcopy
+from contextlib import contextmanager
 import hmac
 import time
+from kalista_campaigns import CampaignChanged, CampaignSelection, list_campaigns
 from kalista_storage import read_state, write_state, StaleState, create_snapshot, list_snapshots, restore_snapshot, undo_entries
 from kalista_engine import (
     DAMAGE_TYPES, DEFAULT, EFFECT_KINDS, ELEMENTS, MAX_LEVEL,
@@ -45,7 +47,8 @@ from kalista_text import readable_rules
 from kalista_battle_readout import effect_label,render_recent_results
 from kalista_player_ui import render_section as render_player_sheet_section, SECTIONS as PLAYER_SECTIONS
 
-SAVE_FILE = Path(__file__).parent / "kalista_save.json"
+PROJECT_DIR = Path(__file__).resolve().parent
+CAMPAIGNS = CampaignSelection(PROJECT_DIR / "kalista_save.json", PROJECT_DIR / "campaigns")
 PORTRAIT_FILE = Path(__file__).parent / "assets" / "kalista-portrait.png"
 
 st.set_page_config(page_title="✧ Калиста Клиф ✧", page_icon="🔥", layout="wide", initial_sidebar_state="expanded")
@@ -56,26 +59,91 @@ st.markdown(THEME, unsafe_allow_html=True)
 # ===================== ФОРМУЛЫ =====================
 
 
+def active_save_path():
+    return CAMPAIGNS.save_path(st.session_state['_active_campaign'].campaign_id)
+
+
+def has_pending_changes():
+    return ('_committed_data' in st.session_state and
+            st.session_state.get('data') != st.session_state['_committed_data'])
+
+
+def clear_campaign_state():
+    for key in list(st.session_state):
+        if key != '_role':
+            del st.session_state[key]
+
+
+def sync_campaign():
+    try:
+        active = CAMPAIGNS.read()
+    except (OSError, ValueError) as exc:
+        st.error(f"Выбор кампании не загружен: {exc}")
+        st.stop()
+    previous = st.session_state.get('_active_campaign')
+    if previous is not None and previous != active:
+        if has_pending_changes() and previous.campaign_id == active.campaign_id:
+            st.session_state['_active_campaign'] = active
+            st.rerun()
+        if has_pending_changes():
+            st.error("В другой сессии сменили кампанию. Черновик остался в этой вкладке. "
+                     "Верните прежнюю кампанию в другой вкладке, чтобы сохранить правки.")
+            st.stop()
+        clear_campaign_state()
+        st.session_state['_active_campaign'] = active
+        st.rerun()
+    st.session_state['_active_campaign'] = active
+
+
+@contextmanager
+def campaign_operation():
+    try:
+        with CAMPAIGNS.current(st.session_state['_active_campaign']) as path:
+            yield path
+    except CampaignChanged:
+        st.rerun()
+
+
+def campaign_write(operation, *args):
+    with campaign_operation() as path:
+        return operation(path, *args)
+
+
+def render_campaign_sheet(section, data):
+    with campaign_operation() as path:
+        render_player_sheet_section(section, data, path.parent)
+
+
+def read_active_game(path):
+    saved, revision = read_state(path)
+    if saved is None and st.session_state['_active_campaign'].campaign_id is not None:
+        raise ValueError("Сохранение кампании пустое")
+    return saved, revision
+
+
 def load():
     try:
-        saved, revision = read_state(SAVE_FILE)
+        saved, revision = read_active_game(active_save_path())
         st.session_state["_save_revision"] = revision
         if saved is None: return migrate(deepcopy(DEFAULT))
         return migrate(saved)
     except (OSError, ValueError, TypeError, KeyError) as exc:
         st.error(f"Сохранение не загружено: {exc}. Исходный файл оставлен без изменений.")
-        st.info("Восстанови kalista_save.json из kalista_save.json.bak либо исправь файл и перезапусти приложение.")
+        st.info("Проверь файл выбранной кампании и его резервную копию kalista_save.json.bak.")
         st.stop()
 
 
-def save(d):
+def save(d, *, retain_draft=False):
     try:
-        st.session_state['_save_revision'] = write_state(SAVE_FILE, d, st.session_state.get('_save_revision', read_state(SAVE_FILE)[1]), migrate)
+        st.session_state['_save_revision'] = campaign_write(write_state, d, st.session_state['_save_revision'], migrate)
         return True
     except StaleState:
+        if retain_draft:
+            st.error("Игра изменилась в другой вкладке. Черновик сохранён в этой вкладке, переключение отменено.")
+            return False
         st.session_state['_sync_notice'] = 'Игра обновилась на другом экране. Твоё действие не применено; повтори его с актуальными данными.'
         for key in list(st.session_state):
-            if key not in ('_role', '_save_revision', '_sync_notice'): del st.session_state[key]
+            if key not in ('_role', '_active_campaign', '_save_revision', '_sync_notice'): del st.session_state[key]
         st.rerun()
     except (OSError, ValueError, TypeError, KeyError) as exc:
         st.error(f'Не удалось сохранить: {exc}. Предыдущее сохранение не перезаписано.')
@@ -211,12 +279,12 @@ def render_effect_editor(data, token):
         persist_and_rerun()
 
 
-def commit_current(label=None):
+def commit_current(label=None, *, retain_draft=False):
     data = st.session_state.data
     recalc(data)
     observe_mana_reserve(data)
     previous = st.session_state.get("_committed_data", deepcopy(data))
-    if not save(data):
+    if not save(data, retain_draft=retain_draft):
         return False
     if label is None:
         old_log = previous.get("combat_log", [])
@@ -230,12 +298,12 @@ def commit_current(label=None):
 def undo_last_action():
     from kalista_storage import undo_state
     try:
-        restored,revision=undo_state(SAVE_FILE,st.session_state['_save_revision'],migrate)
+        restored,revision=campaign_write(undo_state,st.session_state['_save_revision'],migrate)
         st.session_state.data=restored
         st.session_state['_committed_data']=deepcopy(restored)
         st.session_state['_save_revision']=revision
         st.session_state['_undo_history']=[]
-        keep={'data','_committed_data','_undo_history','page','battle_section','gm_section','_battle_preferences','_save_revision','_role','_edit_mode'}
+        keep={'data','_committed_data','_undo_history','page','battle_section','gm_section','_battle_preferences','_save_revision','_role','_edit_mode','_active_campaign'}
         for key in list(st.session_state):
             if key not in keep:del st.session_state[key]
         st.rerun()
@@ -282,7 +350,7 @@ def render_battle_header(data):
     resources=f"HP {active[hp]}/{active[maximum]}"+(f" · MP {active['mana_current']}/{active['mana_max']}" if active.get('mana_max') else '')
     budget=f"Действия {max(0,2-used)}/2 · перемещение "+('использовано' if active.get('movement_used') else 'доступно')
     def start():
-        create_snapshot(SAVE_FILE,'before-battle')
+        campaign_write(create_snapshot, 'before-battle')
         for message in start_combat(data):log(message)
         persist_and_rerun('Начало боя')
     with st.container(key='battle_header'):
@@ -308,7 +376,7 @@ def render_battle_header(data):
         if data['combat_active']:
             columns[0].button('Начать',key='battle_start',disabled=True,use_container_width=True)
         else:columns[0].button('Конец хода',key='battle_next',disabled=True,use_container_width=True)
-        history=undo_entries(SAVE_FILE)
+        history=undo_entries(active_save_path())
         if columns[1].button('Отмена',key='battle_undo',disabled=not history,help=f"Отменить: {history[-1]['label']}" if history else 'Нет действий для отмены',use_container_width=True):undo_last_action()
         if columns[2].button('Стоп',key='battle_stop',disabled=not data['combat_active'],use_container_width=True):
             log(end_combat(data));persist_and_rerun('Завершение боя')
@@ -559,7 +627,7 @@ def render_party(data):
     if not editing():
         render_combatant_card(data,'ally','Персонаж игрока',active=True)
         selected=st.selectbox('Раздел листа',[x for x in PLAYER_SECTIONS if x not in ('Бой','Сцена')],key='party_sheet_section')
-        render_player_sheet_section(selected,data,SAVE_FILE.parent)
+        render_campaign_sheet(selected, data)
         return
     st.markdown("<div class='main-title'>Отряд</div>", unsafe_allow_html=True)
     if st.button('Отменить последнее изменение', key='party_undo', disabled=not st.session_state.get('_undo_history')):
@@ -580,7 +648,7 @@ def render_party(data):
     view = st.radio('Раздел персонажа', ['Лист', 'Снаряжение', 'Правка','Полный лист'], horizontal=True, key='friend_view', label_visibility='collapsed')
     if view=='Полный лист':
         selected=st.selectbox('Раздел листа',[s for s in PLAYER_SECTIONS if s not in ('Бой','Сцена')],key='party_sheet_section')
-        render_player_sheet_section(selected,data,SAVE_FILE.parent)
+        render_campaign_sheet(selected, data)
         return
     if view == 'Лист':
         render_stat_grid(profile['stats'].items())
@@ -600,7 +668,7 @@ def render_party(data):
             with st.expander('Текущая сцена', expanded=True): st.markdown(scene_player_text(data, scene['id']))
         st.caption('Полный лист доступен игроку с его отдельным ключом входа.')
     elif view == 'Снаряжение':
-        render_player_sheet_section('Снаряжение',data,SAVE_FILE.parent)
+        render_campaign_sheet('Снаряжение', data)
     else:
         with st.form('friend_identity'):
             name = st.text_input('Имя персонажа', ally['name'])
@@ -946,9 +1014,10 @@ def render_battle_workstation(data,source,target_key,player_mode=False):
 
 @st.fragment(run_every='3s')
 def render_battle(data):
+    sync_campaign()
     data=st.session_state.get("data",data)
-    latest,revision=read_state(SAVE_FILE)
-    if latest is not None and revision!=st.session_state.get('_save_revision'):
+    latest,revision=read_active_game(active_save_path())
+    if latest is not None and revision != st.session_state.get('_save_revision') and not has_pending_changes():
         data=migrate(latest);recalc(data)
         st.session_state['data']=data
         st.session_state['_committed_data']=deepcopy(data)
@@ -1164,7 +1233,7 @@ def render_npc_editor(data):
 
 def render_gm(data):
     st.markdown("<div class='main-title' style='font-size:1.6rem'>Стол ведущего</div>", unsafe_allow_html=True)
-    history = undo_entries(SAVE_FILE)
+    history = undo_entries(active_save_path())
     if st.button('Отменить последнее действие', key='gm_undo', disabled=not history, help=history[-1]['label'] if history else 'Нет действий для отмены'):
         undo_last_action()
     prefs = st.session_state.setdefault('_battle_preferences', {})
@@ -1407,7 +1476,7 @@ def require_access():
 
 def submit_player_action(data, aid, victims, critical=False, destination=None, area_center=None):
     from kalista_direct import apply_player_action
-    latest,revision,messages=apply_player_action(SAVE_FILE,data,aid,victims,destination,area_center)
+    latest,revision,messages=campaign_write(apply_player_action,data,aid,victims,destination,area_center)
     st.session_state['data']=latest
     st.session_state['_committed_data']=deepcopy(latest)
     st.session_state['_save_revision']=revision
@@ -1416,7 +1485,8 @@ def submit_player_action(data, aid, victims, critical=False, destination=None, a
 
 @st.fragment(run_every='3s')
 def render_live_battle():
-    latest,_=read_state(SAVE_FILE)
+    sync_campaign()
+    latest,_=read_active_game(active_save_path())
     if latest is None:return
     latest=migrate(latest)
     if latest['combat_active']:
@@ -1520,21 +1590,76 @@ def render_loot_settings(data):
                 except ValueError as exc:st.error(str(exc))
 
 
+def render_campaign_selector(data):
+    """Return true when the selector should suppress the usual end-of-run save."""
+    try:
+        registered = list_campaigns(CAMPAIGNS.root)
+    except OSError as exc:
+        st.error(f"Список кампаний недоступен: {exc}")
+        return
+    if not registered:
+        return
+
+    active = st.session_state['_active_campaign']
+    if active.campaign_id is not None and active.campaign_id not in registered:
+        st.error("Активная кампания отсутствует в списке")
+        return
+    legacy_option = "Калиста"
+    choices = [legacy_option, *registered]
+    current_choice = active.campaign_id or legacy_option
+
+    with st.expander('Кампания'):
+        st.caption('Активная кампания: ' + (active.campaign_id or 'Калиста'))
+        if data['combat_active']:
+            st.caption('Переключение доступно после боя.')
+            return
+        if has_pending_changes():
+            st.warning('Сохраните текущие правки перед переключением или закройте этот раздел.')
+            if st.button('Сохранить текущие правки', key='campaign_save_draft'):
+                if commit_current(retain_draft=True):
+                    st.rerun()
+            return True
+
+        with st.form('campaign_switch'):
+            chosen = st.selectbox('Выбрать кампанию', choices, index=choices.index(current_choice),
+                                  key='campaign_choice')
+            confirmed = st.checkbox('Все правки в открытых формах сохранены', key='campaign_confirm')
+            apply = st.form_submit_button('Переключить кампанию')
+            cancel = st.form_submit_button('Отменить')
+        if cancel:
+            return True
+        if not apply or chosen == current_choice:
+            return
+        if not confirmed:
+            st.warning('Сохраните правки в открытых формах и подтвердите переключение.')
+            return True
+        try:
+            selected = CAMPAIGNS.switch(active, None if chosen == legacy_option else chosen)
+        except CampaignChanged:
+            st.rerun()
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            st.error(f"Переключение отменено: {exc}")
+            return True
+        clear_campaign_state()
+        st.session_state['_active_campaign'] = selected
+        st.rerun()
+
+
 def render_backups():
     with st.expander('Снимки сохранений'):
         st.caption('Последние 30 автоматических снимков и до 10 каждого ручного типа. Время в именах — UTC.')
         if st.button('Создать снимок сейчас',key='snapshot_now'):
-            create_snapshot(SAVE_FILE);st.success('Снимок создан')
-        snapshots=list_snapshots(SAVE_FILE)
+            campaign_write(create_snapshot);st.success('Снимок создан')
+        snapshots=list_snapshots(active_save_path())
         if snapshots:
             name=st.selectbox('Сохранённый снимок',[p.name for p in snapshots],key='snapshot_choice')
-            st.download_button('Скачать снимок',(SAVE_FILE.parent/'save_snapshots'/name).read_bytes(),file_name=name,mime='application/json')
+            st.download_button('Скачать снимок',(active_save_path().parent/'save_snapshots'/name).read_bytes(),file_name=name,mime='application/json')
             st.caption('Восстановление заменит текущую игру выбранным снимком. Текущая версия останется в автоматических снимках.')
             if st.button('Восстановить выбранный снимок',key='snapshot_restore'):
                 try:
-                    restore_snapshot(SAVE_FILE,name,st.session_state['_save_revision'],migrate)
+                    campaign_write(restore_snapshot,name,st.session_state['_save_revision'],migrate)
                     for key in list(st.session_state):
-                        if key!='_role':del st.session_state[key]
+                        if key not in ('_role', '_active_campaign'):del st.session_state[key]
                     st.rerun()
                 except (ValueError,OSError) as exc:st.error(str(exc))
         else:st.caption('Снимков пока нет')
@@ -1542,7 +1667,8 @@ def render_backups():
 
 @st.fragment(run_every='3s')
 def render_player():
-    latest,revision=read_state(SAVE_FILE)
+    sync_campaign()
+    latest,revision=read_active_game(active_save_path())
     data=migrate(latest if latest is not None else deepcopy(DEFAULT))
     public=public_player_state(data)
     profile=public['ally'].get('sheet_profile')
@@ -1568,7 +1694,7 @@ def render_player():
             if st.button('Конец моего хода',key='player_end_turn',disabled=not own,use_container_width=True):
                 try:
                     from kalista_direct import finish_player_turn
-                    latest,newrev=finish_player_turn(SAVE_FILE,data)
+                    latest,newrev=campaign_write(finish_player_turn,data)
                     st.session_state['data']=latest;st.session_state['_committed_data']=deepcopy(latest);st.session_state['_save_revision']=newrev;st.rerun()
                 except (ValueError,OSError) as exc:st.error(str(exc))
         if not data['combat_active'] and data.get('last_battle_reward'):
@@ -1584,7 +1710,7 @@ def render_player():
         render_scene_map(data)
         if public['scene']: st.markdown(public['scene'])
         else: st.caption('Ведущий ещё не начал сцену')
-    else:render_player_sheet_section(section,data,SAVE_FILE.parent)
+    else:render_campaign_sheet(section, data)
     if section=='Бой' and profile and profile['abilities']:
         with st.expander('Правила способностей'):st.write(readable_rules(profile['abilities']))
     if section=='Бой':st.caption('Действия применяются сразу. Попадание в область проверяется по центру фигурки.')
@@ -1593,7 +1719,8 @@ def render_player():
 
 @st.fragment(run_every='3s')
 def render_sidebar_status():
-    latest,_=read_state(SAVE_FILE)
+    sync_campaign()
+    latest,_=read_active_game(active_save_path())
     data=migrate(latest) if latest is not None else st.session_state.data
     st.caption(f"Ур.{data['level']} · {data['class']}")
     with st.container(key='sidebar_health'):
@@ -1608,6 +1735,7 @@ def render_sidebar_status():
 
 # ===================== INIT =====================
 role = require_access()
+sync_campaign()
 if role == 'player':
     st.markdown('''<style>
     @media(min-width:641px){
@@ -1660,6 +1788,7 @@ for pending, selected, search in (("_gm_select_scene", "gm_scene_selected", "gm_
 with st.sidebar:
     st.markdown("<div class='main-title' style='font-size:1.35rem'>✧ Калиста</div>", unsafe_allow_html=True)
     render_sidebar_status()
+    skip_automatic_save = render_campaign_selector(data)
     active_scene = scene_record(data, data['active_scene_id'])
     if active_scene: st.caption('Сцена: ' + active_scene['name'])
     st.divider()
@@ -1675,7 +1804,7 @@ with st.sidebar:
     st.divider()
     if editing():
         if st.button("💾 Сохранить",use_container_width=True):
-            if save(data): st.success("Сохранено")
+            if commit_current(): st.success("Сохранено")
         st.download_button("📥 Экспорт сохранения", json.dumps(data, ensure_ascii=False, indent=2),
                            file_name="kalista_save.json", mime="application/json", use_container_width=True)
         imported = st.file_uploader("Импорт сохранения", type=["json"])
@@ -1686,7 +1815,7 @@ with st.sidebar:
                 if save(restored):
                     st.session_state.data = restored
                     for key in list(st.session_state):
-                        if key not in ("data", "_role", "_save_revision"): del st.session_state[key]
+                        if key not in ("data", "_role", "_save_revision", "_active_campaign"): del st.session_state[key]
                     persist_and_rerun()
             except (ValueError, TypeError, KeyError) as exc:
                 st.error(f"Импорт отменён: {exc}")
@@ -1696,7 +1825,7 @@ with st.sidebar:
             if save(restored):
                 st.session_state.data = restored
                 for key in list(st.session_state):
-                    if key not in ("data", "_role", "_save_revision"): del st.session_state[key]
+                    if key not in ("data", "_role", "_save_revision", "_active_campaign"): del st.session_state[key]
                 persist_and_rerun()
 
 def apply_view_item(item):
@@ -1710,7 +1839,8 @@ def apply_view_equip(item_id):
 
 if page=='Заклинания':
     from kalista_skills import render as render_skill_progress
-    render_skill_progress(data,'player',SAVE_FILE)
+    with campaign_operation() as path:
+        render_skill_progress(data, 'player', path)
 if gm_view(page,data,apply_view_item,apply_view_special,apply_view_equip,persist_and_rerun):st.stop()
 
 # ===================== ОБЗОР =====================
@@ -2051,4 +2181,5 @@ elif page=="Биография":
 """)
 
 
-commit_current()
+if not skip_automatic_save:
+    commit_current()

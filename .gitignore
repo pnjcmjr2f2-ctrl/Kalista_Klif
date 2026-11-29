@@ -3,3 +3,5 @@
 *.lock
 Доступ-к-игре.txt
 __pycache__/
+
+/campaigns/
