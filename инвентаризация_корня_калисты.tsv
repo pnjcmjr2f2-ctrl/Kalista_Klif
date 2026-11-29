@@ -1,10 +1,4 @@
 Категория	Файл	Функция или блок	Характер обращения	Статус при переносе
-Боевая логика	kalista_engine.py	activate_shadow_invisibility	Читает и списывает ten, записывает ten_invis и ten_invis_turn_starts_left, берёт name для журнала	Блокирует
-Боевая логика	kalista_engine.py	activate_shadow_resistance	Читает и списывает ten, записывает ten_resist_boost, берёт name для журнала	Блокирует
-Боевая логика	kalista_engine.py	special_availability	Читает passives и счётчик player_turns_started из корня при проверке особого умения	Блокирует
-Боевая логика	kalista_engine.py	activate_special	Меняет passives.used, soul_flame_boost и crit_boost_active, читает name для журнала	Блокирует
-Боевая логика	kalista_engine.py	preview_action	Читает ten_invis из корня при предпросмотре удара по player	Блокирует
-Внебоевая логика	kalista_engine.py	use_item	Передаёт корень как объект получателя лечения, маны и щита, читает name для журнала. Доступно и в бою	Блокирует
 Внебоевая логика	kalista_skills.py	hero	Возвращает корень для owner=player. Через него entries, upgrade и render получают книгу, пассивки и очки	Блокирует
 Внебоевая логика	kalista_skills.py	render	После покупки вызывает recalc(latest) на целом сохранении. Для Калисты ветка сброса также обращается к корню через hero	Блокирует
 Внебоевая логика	kalista_loot.py	assign_loot	Выдача Калисте пишет inventory либо equipment_reserve в корне рабочей копии	Блокирует

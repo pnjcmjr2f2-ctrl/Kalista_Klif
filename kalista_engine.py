@@ -819,21 +819,23 @@ def actor_target(data, actor):
 
 def activate_shadow_invisibility(data):
     """Ход активации — первый; заканчиваем на втором следующем начале хода."""
-    if data["ten"] < 5:
+    caster = participant(data, "player")
+    if caster["ten"] < 5:
         raise ValueError("Для невидимости нужно 5 Тени")
-    data["ten"] = 0
-    data["ten_invis"] = True
-    data["ten_invis_turn_starts_left"] = 2
-    record_turn_action(data,'player','Невидимость',data['name'],'До начала третьего хода после активации',counts=False)
+    caster["ten"] = 0
+    caster["ten_invis"] = True
+    caster["ten_invis_turn_starts_left"] = 2
+    record_turn_action(data,'player','Невидимость',caster['name'],'До начала третьего хода после активации',counts=False)
     return "Тень: невидимость до начала 3-го хода Калисты (ход активации — 1-й)"
 
 
 def activate_shadow_resistance(data):
-    if data["ten"] < 5:
+    caster = participant(data, "player")
+    if caster["ten"] < 5:
         raise ValueError("Для сопротивлений нужно 5 Тени")
-    data["ten"] = 0
-    data["ten_resist_boost"] = 2
-    record_turn_action(data,'player','Сопротивления Тени',data['name'],'+20 до начала третьего хода после активации',counts=False)
+    caster["ten"] = 0
+    caster["ten_resist_boost"] = 2
+    record_turn_action(data,'player','Сопротивления Тени',caster['name'],'+20 до начала третьего хода после активации',counts=False)
     return "Тень: +20 к сопротивлениям до начала 3-го хода Калисты (ход активации — 1-й)"
 
 
@@ -1160,6 +1162,8 @@ def validate_item_use(use):
 
 
 def use_item(data, item):
+    """Apply an item passed by reference from the caster's inventory."""
+    caster = participant(data, "player")
     use = item.get("use")
     validate_item_use(use)
     if not use or item["qty"] <= 0:
@@ -1168,21 +1172,21 @@ def use_item(data, item):
     if amount <= 0:
         raise ValueError("Укажи величину действия предмета выше 0")
     if use["kind"] == "heal":
-        result = apply_healing(data, amount)
+        result = apply_healing(caster, amount)
         actual = result["restored"]
         message = f"{item['name']}: +{actual} HP (избыток {result['excess']})"
     elif use["kind"] == "mana":
-        actual = restore_mana(data, amount)
+        actual = restore_mana(caster, amount)
         message = f"{item['name']}: +{actual} MP"
     else:
-        add_effect(data, {"kind": "shield", "name": item["name"], "value": amount,
+        add_effect(caster, {"kind": "shield", "name": item["name"], "value": amount,
                           "duration": use.get("duration") or None, "source": f"item:{item['name']}"},
                    data["round"] if data["combat_active"] else 0)
         actual = amount
         message = f"{item['name']}: щит {amount}"
     if actual > 0:
         item["qty"] -= 1
-        record_turn_action(data,'player',item['name'],data['name'],message,counts=False)
+        record_turn_action(data,'player',item['name'],caster['name'],message,counts=False)
         return message + " · использован 1 предмет"
     return message + " · предмет сохранён, ресурс уже заполнен"
 
@@ -1260,11 +1264,12 @@ def add_history(history, before, after, label, limit=20):
 
 
 def special_availability(data, key):
-    passive = data["passives"][key]
+    caster = participant(data, "player")
+    passive = caster["passives"][key]
     if passive["used"]: return False, "Уже использовано"
     if key == "cold_calculation" and data["combat_active"]:
         actor = get_current_actor(data)
-        if data.get("player_turns_started", 0) != 1 or not actor or actor["kind"] != "player":
+        if caster.get("player_turns_started", 0) != 1 or not actor or actor["kind"] != "player":
             return False, "Доступно до боя или в первый ход Калисты"
     return True, ""
 
@@ -1272,11 +1277,13 @@ def special_availability(data, key):
 def activate_special(data, key):
     allowed, reason = special_availability(data, key)
     if not allowed: raise ValueError(reason)
-    data["passives"][key]["used"] = True
-    if key == "ritual_black_flame": data["soul_flame_boost"] = True
-    if key == "cold_calculation": data["crit_boost_active"] = True
-    record_turn_action(data,'player',data['passives'][key]['name'],data['name'],'Усиление активировано',counts=False)
-    return f"Особое умение: {data['passives'][key]['name']}"
+    caster = participant(data, "player")
+    passive = caster["passives"][key]
+    passive["used"] = True
+    if key == "ritual_black_flame": caster["soul_flame_boost"] = True
+    if key == "cold_calculation": caster["crit_boost_active"] = True
+    record_turn_action(data,'player',passive['name'],caster['name'],'Усиление активировано',counts=False)
+    return f"Особое умение: {passive['name']}"
 
 
 def effective_crit_chance(data):
@@ -1818,7 +1825,8 @@ def action_damage_factor(target, action):
 
 def preview_action(data, source_token, action, token, critical=False, manual_amount=None,area_center=None):
     target=participant(data,token)
-    amount=action_amount(participant(data,source_token),action,critical) if manual_amount is None else manual_amount
+    source=participant(data,source_token)
+    amount=action_amount(source,action,critical) if manual_amount is None else manual_amount
     if area_center is not None:check_area_aim(data,source_token,action,area_center)
     else:check_reach(data,source_token,action,token)
     amount=round(amount*action.get('multiplier',1))
@@ -1826,13 +1834,20 @@ def preview_action(data, source_token, action, token, critical=False, manual_amo
     values=[]
     for bonus in (count,count*sides):
         copy=deepcopy(target);loss=absorbed=incoming=0
-        if token=='player' and data.get('ten_invis'): values.append((0,0,0));continue
+        if token=='player' and target.get('ten_invis'): values.append((0,0,0));continue
         for hit in range(action['hits']):
-            result=apply_damage(copy,outgoing_damage(participant(data,source_token),amount+bonus,action['damage_type']),action['damage_type'],defense_factor=action_damage_factor(copy,action))
+            result=apply_damage(copy,outgoing_damage(source,amount+bonus,action['damage_type']),action['damage_type'],defense_factor=action_damage_factor(copy,action))
             loss+=result['hp_loss'];absorbed+=result['absorbed'];incoming+=result['incoming']
         values.append((loss,absorbed,incoming))
     dodge=evasion_chance(target) if action['damage_type']=='Физический' else 0
-    miss=ranged_miss_chance(data,source_token,action,token) if action['kind']=='damage' else 0
+    miss = 0
+    if action['kind'] == 'damage':
+        # Metric separation may normalize positions. Keep that change local to the preview.
+        range_state = (
+            {**data, 'positions': deepcopy(data.get('positions', {}))}
+            if data.get('distance_mode') == 'meters' else data
+        )
+        miss = ranged_miss_chance(range_state, source_token, action, token)
     return dict(hp_min=0 if dodge or miss else values[0][0],hp_max=values[1][0],shield=values[0][1],incoming=values[1][2],dodge=dodge,miss=miss)
 
 
