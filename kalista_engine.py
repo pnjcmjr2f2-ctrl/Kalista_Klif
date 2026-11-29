@@ -990,10 +990,10 @@ def spell_damage_apply(data,spell,target,raw,final_damage=None):
     return result
 
 
-def cast_spell(data, spell, target, crit=False, final_damage=None, shield_amount=None):
+def cast_spell(data, spell, target_token, crit=False, final_damage=None, shield_amount=None):
+    """Validate the chosen combat token before spending resources."""
     if data.get('distance_mode')=='meters' and is_area(spell):raise ValueError('Выбери точку массовой атаки на карте')
     if crit:raise ValueError("Крит определяется автоматически, назначать его вручную нельзя")
-    """Проверяем всё до расходования ресурсов. Решения о целях/крите принимает UI."""
     check_action_limit(data, "player")
     if data['hp_current']<=0: raise ValueError('У Калисты 0 HP')
     action = spell_action(spell)
@@ -1003,10 +1003,11 @@ def cast_spell(data, spell, target, crit=False, final_damage=None, shield_amount
         raise ValueError("Не хватает маны")
     if spell.get("cd_left", 0) > 0:
         raise ValueError("Заклинание ещё на перезарядке")
-    if action in ("heal", "shield", "damage"):
-        if target is None:
-            raise ValueError("Выбери цель")
-    target_token=next((t for t,v in participants(data) if v is target),None)
+    if target_token is None and action in ("heal", "shield", "damage"):
+        raise ValueError("Выбери цель")
+    if target_token is not None and not isinstance(target_token, str):
+        raise ValueError("Нужен боевой токен цели")
+    target = participant(data, target_token) if target_token is not None else None
     if target_token and (action=='damage' or spell.get('range_m') is not None):
         check_reach(data,'player',dict(kind='damage',damage_type='Тьма',reach=spell.get('reach','Дальняя'),range_m=spell.get('range_m')),target_token)
     amount = spell["base"]
@@ -1061,7 +1062,6 @@ def cast_spell(data, spell, target, crit=False, final_damage=None, shield_amount
                 messages.append('КРИТ: автоматический бросок по шансу Калисты · урон ×1,5')
             result=spell_damage_apply(data,spell,target,raw,final_damage)
             messages.append(damage_message(target['name'],result))
-            target_token=next(t for t,v in participants(data) if v is target)
             messages.extend(counterattack(data,'player',target_token,result))
             if final_damage is not None:messages.append('Урон назначен ведущим; щит учтён')
             if empowered:data['pepel_empower']=False
@@ -1070,7 +1070,7 @@ def cast_spell(data, spell, target, crit=False, final_damage=None, shield_amount
         result = apply_healing(target, amount)
         messages.append(f"{target['name']}: +{result['restored']} HP (избыток {result['excess']})")
     elif action in ("shield", "note"):
-        recipient = target if target is not None else data
+        recipient = target if target is not None else participant(data, 'player')
         add_effect(recipient, effect, data["round"] if data["combat_active"] else 0)
         messages.append(f"{recipient['name']}: {spell['name']}" + (f" · щит {amount}" if action == "shield" else ""))
     record_turn_action(data, "player", spell["name"], target["name"] if target else data["name"], " · ".join(messages))
@@ -1648,7 +1648,7 @@ def counterattack(data,source_token,target_token,result):
     from kalista_statuses import blind_chance,on_hit
     if blind_chance(target) and random.random()<blind_chance(target):return [f"{target['name']}: контратака не попала — ослепление"]
     if random.random()<evasion_chance(source):return [f"{source['name']}: уклонение от контратаки"]
-    if source is data and data.get('ten_invis'):return [f"{source['name']}: контратака не попала — невидимость"]
+    if source_token == 'player' and source.get('ten_invis'):return [f"{source['name']}: контратака не попала — невидимость"]
     amount=round(target.get('sheet_profile',{}).get('attack',target.get('attack_damage',0)))
     amount=outgoing_damage(target,amount,'Физический')
     answer=apply_damage(source,amount,'Физический')
@@ -1853,7 +1853,7 @@ def perform_action(data, source_token, action_id, victims, critical=False, react
         landed=False
         if action['kind'] == 'damage':
             if target[hp_fields(target)[0]] <= 0: raise ValueError('У цели 0 HP')
-            if target is candidate and candidate.get('ten_invis'):
+            if token == 'player' and target.get('ten_invis'):
                 messages.append(f"{target['name']}: промах — невидимость")
                 continue
             for hit in range(action['hits']):

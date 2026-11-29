@@ -60,7 +60,7 @@ e.add_effect(source,dict(kind='weakness',name='Слабость',value=35,durati
 a=source['actions'][0];assert e.preview_action(b,'ally',a,'enemy:1')['hp_min']==65
 hp=foe['hp'];e.perform_action(b,'ally',a['id'],['enemy:1']);assert hp-b['enemies'][0]['hp']==65
 # Dynamic shield and cast resources/cooldowns persist through validation.
-b['mana_current']=b['mana_max'];shield=next(x for x in b['spells'] if x['name']=='Покров тьмы');e.cast_spell(b,shield,b)
+b['mana_current']=b['mana_max'];shield=next(x for x in b['spells'] if x['name']=='Покров тьмы');e.cast_spell(b,shield,'player')
 assert next(x for x in b['effects'] if x['kind']=='shield')['value']==469
 e.migrate(b)
 print('Passed: dynamic shield 469, independent status probabilities, refresh/no stacking, personal-turn expiry, control resistance, two feared turn skips, weakness in preview/execution and validated casts.')

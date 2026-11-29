@@ -378,7 +378,7 @@ def render_battle_header(data):
         if st.session_state['battle_section']=='Калиста':st.session_state['battle_section']='Ход'
         prefs['battle_section']=st.radio('Раздел боя',['Ход','Участники','Эффекты','Очередь','Журнал'],key='battle_section',horizontal=True,label_visibility='collapsed')
     if data['combat_active']:
-        foes=[a for _,a in participants(data) if a.get('side','Враг')=='Враг' and a is not data and a is not data['ally']]
+        foes=[a for token,a in participants(data) if token not in ('player', 'ally') and a.get('side','Враг')=='Враг']
         if foes and all(a[hp_fields(a)[0]]<=0 for a in foes):st.success('Все противники побеждены. Заверши бой, чтобы начислить опыт и разыграть добычу.')
         if st.button('Завершить бой и получить награды',key='battle_finish_visible',type='primary'):
             log(end_combat(data));persist_and_rerun('Завершение боя и награды')
@@ -393,7 +393,7 @@ def render_battle_header(data):
             log(end_combat(data));persist_and_rerun('Завершение боя')
 
 
-def render_selected_spell(data, target, selected_id=None):
+def render_selected_spell(data, target_token, selected_id=None):
     if not data["spells"]:
         st.info("Заклинаний пока нет. Добавь их на странице «Заклинания».")
         return
@@ -405,9 +405,9 @@ def render_selected_spell(data, target, selected_id=None):
     from kalista_view import show_spell_damage
     if not (data.get('distance_mode')=='meters' and is_area(spell)):show_spell_damage(data,spell)
     action = spell_action(spell)
-    target_token=next((t for t,v in participants(data) if v is target),None)
+    target = participant(data, target_token)
     if data.get('distance_mode')=='meters' and is_area(spell):
-        render_area_spell(data,spell,target);render_spell_extras(data);return
+        render_area_spell(data,spell,target_token);render_spell_extras(data);return
     dual, soul = spell_bonuses(data, spell)
     raw = __import__("kalista_skills").spell_damage(data,spell,dual,soul) if action == "damage" else spell.get("effect_value", 0)
     st.caption(f"Мана {spell['mana']} · КД {spell.get('cd_left', 0)}/{spell.get('cd_max', 0)}")
@@ -431,7 +431,6 @@ def render_selected_spell(data, target, selected_id=None):
                     final_damage = st.number_input("Готовый урон (щит будет учтён)", min_value=0, value=0,
                                                    disabled=not override, key="battle_final_damage")
 
-        target_token=next((t for t,v in participants(data) if v is target),None)
         if target_token:
             if spell.get('reach')=='Ближняя' and distance_between(data,'player',target_token)!='Ближняя':st.warning('Ближнее заклинание: сначала сблизься с целью.')
             if ranged_miss_chance(data,'player',spell,target_token):st.warning('Дальнее заклинание при враге рядом: 50% шанс промаха. При промахе урон и эффекты не накладываются.')
@@ -441,7 +440,7 @@ def render_selected_spell(data, target, selected_id=None):
             st.info(f"{target['name']}: после защиты {preview['incoming']} урона · потеря HP {preview['hp_loss']} · щит поглотит {preview['absorbed']}" + (" · без учёта крита" if not override else ""))
             with st.expander("Расчёт урона"):
                 st.caption(damage_message(target["name"],preview))
-            if target is data['ally'] or target is data:
+            if target_token in ('player', 'ally'):
                 st.warning('Выбрана дружественная цель: заклинание нанесёт ей урон.')
         with st.expander('Правила и эффекты способности'):
             st.caption(spell.get('desc',''))
@@ -472,7 +471,7 @@ def render_selected_spell(data, target, selected_id=None):
     if st.button("Применить способность", key=f"cast_{sid}", disabled=not can, type="primary", use_container_width=True):
         crit = False
         try:
-            for message in cast_spell(data, spell, target, crit=crit,
+            for message in cast_spell(data, spell, target_token, crit=crit,
                                       final_damage=final_damage if override and action == "damage" else None,
                                       shield_amount=shield_amount): log(message)
             if data["combat_active"]: refresh_turn_order(data)
@@ -753,8 +752,8 @@ def render_combatant_card(data, token, title, active=False):
     if target.get("fear_immunity_turns",0):details.append("Иммунитет к страху: до конца следующего личного хода")
     if active: details.append(f"Инициатива {data.get('initiative_overrides', {}).get(token, target.get('initiative', 10))}")
     effects = [effect_lifetime(effect) for effect in target.get('effects', [])]
-    if target is data and data.get('ten_invis'): effects.append(f"Невидимость: ещё {data['ten_invis_turn_starts_left']} начала хода")
-    if target is data and data.get('ten_resist_boost'): effects.append(f"Тень: ещё {data['ten_resist_boost']} начала хода")
+    if token == 'player' and target.get('ten_invis'): effects.append(f"Невидимость: ещё {data['ten_invis_turn_starts_left']} начала хода")
+    if token == 'player' and target.get('ten_resist_boost'): effects.append(f"Тень: ещё {data['ten_resist_boost']} начала хода")
     badges = ''.join(f'<span class="combat-badge">{escape(name)}</span>' for name in effects[:4])
     if len(effects) > 4: badges += f'<span class="combat-badge">ещё {len(effects)-4}</span>'
     if not active:
@@ -887,11 +886,10 @@ def render_area_selection(data,source,ability,target,prefix):
     return center,tokens,problem
 
 
-def render_area_spell(data,spell,target):
+def render_area_spell(data,spell,token):
     from kalista_area import cast_area_spell
     from kalista_view import show_spell_damage
     show_spell_damage(data,spell)
-    token=next(t for t,a in participants(data) if a is target)
     center,tokens,problem=render_area_selection(data,'player',spell,token,'spell_area_'+str(spell['id']))
     dual,soul=spell_bonuses(data,spell);raw=__import__('kalista_skills').spell_damage(data,spell,dual,soul)
     st.caption(f"Мана {spell['mana']} · КД {spell.get('cd_left',0)}/{spell.get('cd_max',0)} · одно действие")
@@ -1022,7 +1020,7 @@ def render_battle_workstation(data,source,target_key,player_mode=False):
                                 persist_and_rerun('Перемещение на карте')
                         except (ValueError,OSError) as exc:st.error(str(exc))
                 elif ability:
-                    if source=='player':render_selected_spell(data,participant(data,target),selected_id=ability['id'])
+                    if source=='player':render_selected_spell(data,target,selected_id=ability['id'])
                     else:render_action_panel(data,source,target,player_mode,selected_id=ability['id'])
     st.session_state.pop('_board_area_context',None)
     return target

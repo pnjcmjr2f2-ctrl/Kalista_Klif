@@ -32,6 +32,51 @@ d=fresh();a=attack(d)
 with patch.object(e.random,'random',side_effect=AssertionError('Preview rolled')):e.perform_action(d,'enemy:1',a['id'],['ally'],simulation=True)
 # Ordinary Kalista spell misses in close range, too.
 d=fresh();d['combat_active']=True;spell=d['spells'][0];spell['mana']=0
-with patch.object(e.random,'random',side_effect=[.1,.1,.99]):messages=e.cast_spell(d,spell,d['ally'])
+with patch.object(e.random,'random',side_effect=[.1,.1,.99]):messages=e.cast_spell(d,spell,'ally')
 assert any(m.startswith('Контратака:') for m in messages)
+# Resolve the caster independently from the root, with duplicate display names.
+for invisible in (False, True):
+    d = fresh()
+    d["ally"]["name"] = d["name"] = "Одинаковое имя"
+    detached = deepcopy(d)
+    detached["ten_invis"] = invisible
+    lookup = e.participant
+    hp = detached["hp_current"]
+    attack_power = round(d["ally"]["sheet_profile"]["attack"])
+    expected = e.damage_preview(detached, attack_power)["hp_loss"]
+    assert expected > 0
+    with patch.object(e, "participant", side_effect=lambda state, token:
+                      detached if token == "player" else lookup(state, token)):
+        with patch.object(e.random, "random", side_effect=[.1, .99, .99]):
+            messages = e.counterattack(d, "player", "ally", {"hp_loss": 0})
+    assert d["hp_current"] == hp
+    assert detached["hp_current"] == (hp if invisible else hp - expected)
+    assert any("невидимость" in message for message in messages) == invisible
+
+# The same name and overlapping fields don't make the companion the caster.
+d = fresh()
+d["name"] = d["ally"]["name"] = "Одинаковое имя"
+d["ten_invis"] = True
+d["enemies"][0]["counterattack_enabled"] = True
+hp = d["ally"]["hp"]
+expected = e.damage_preview(d["ally"], 20)["hp_loss"]
+with patch.object(e.random, "random", side_effect=[.1, .99]):
+    messages = e.counterattack(d, "ally", "enemy:1", {"hp_loss": 0})
+assert any(message.startswith("Контратака:") for message in messages)
+assert d["ally"]["hp"] == hp - expected
+
+# Ordinary attacks ignore the root object's identity when resolving invisibility.
+d = fresh()
+a = attack(d)
+d["detached_player"] = deepcopy(d)
+d["detached_player"]["ten_invis"] = True
+lookup = e.participant
+hp = d["detached_player"]["hp_current"]
+with patch.object(e, "participant", side_effect=lambda state, token:
+                  state["detached_player"] if token == "player" else lookup(state, token)):
+    with patch.object(e.random, "random", side_effect=AssertionError("Invisible target rolled")):
+        messages = e.perform_action(d, "enemy:1", a["id"], ["player"])
+assert any("промах — невидимость" in message for message in messages)
+assert d["detached_player"]["hp_current"] == hp
+
 print('65% counters on close physical/magic attempts: shield, dodge, miss, multi-hit; no far/preview triggers: OK')

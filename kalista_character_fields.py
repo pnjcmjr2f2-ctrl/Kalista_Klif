@@ -3,7 +3,7 @@
 KALISTA_ROOT_FIELDS = {
     # DEFAULT, character recalc and progression, plus fields applied per combatant.
     "character": frozenset("""
-        name race class portrait_url level xp xp_goal xp_to_next free_points
+        name race class portrait_url notes level xp xp_goal xp_to_next free_points
         xp_curve_version xp_known legacy_xp legacy_xp_known skill_points skill_ranks
         base_stats equip_bonuses equip_spell_power stat_adjustments resist_adjustments
         armor armor_adjustment phys_attack attack_adjustment resists element_defense_mode
@@ -28,5 +28,5 @@ KALISTA_ROOT_FIELDS = {
         battle_maps map_revision last_battle_reward loot_batches loot_settings
     """.split()),
     # DEFAULT declares these legacy fields without a confirmed owning operation.
-    "unclassified": frozenset("buffs debuffs concentration notes".split()),
+    "unclassified": frozenset("buffs debuffs concentration".split()),
 }

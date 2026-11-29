@@ -65,11 +65,17 @@ class KalistaExtractionTests(TestCase):
         source_shared = {"details": [1, None, False]}
         state["extension"] = source_shared
         state["inventory"][0]["extension"] = source_shared
-        state["notes"] = "Старое поле с неуточнённым владельцем"
+        legacy = dict(buffs="Старое усиление", debuffs="Старое ослабление",
+                      concentration="Старая концентрация")
+        state.update(legacy, notes="Личные заметки Калисты")
         record, remainder = extract_kalista(state)
         restored = restore_kalista(record, remainder)
         self.assertEqual(restored, state)
-        self.assertEqual(remainder["notes"], state["notes"])
+        self.assertEqual(record["fields"]["notes"], state["notes"])
+        self.assertNotIn("notes", remainder)
+        for key, value in legacy.items():
+            self.assertEqual(remainder[key], value)
+            self.assertNotIn(key, record["fields"])
         record["fields"]["inventory"][0]["extension"]["details"].clear()
         remainder["extension"]["details"].append("изменение")
         restored["ally"]["sheet_profile"]["notes"] = "другая заметка"

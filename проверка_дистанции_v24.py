@@ -27,11 +27,11 @@ assert e.ranged_miss_chance(d,'ally',dict(reach='Дальняя'),'enemy:1')==0
 d['distances']['ally|player']='Ближняя';assert e.ranged_miss_chance(d,'ally',dict(reach='Дальняя'),'enemy:1')==0
 # A missed soul flame costs mana/action and applies no four statuses or counter.
 d=fresh();d['distances']['enemy:1|player']='Ближняя';spell=next(x for x in d['spells'] if x['name']=='Пламя души');hp=d['enemies'][0]['hp'];mp=d['mana_current']
-with patch.object(e.random,'random',return_value=.1):e.cast_spell(d,spell,d['enemies'][0])
+with patch.object(e.random,'random',return_value=.1):e.cast_spell(d,spell,'enemy:1')
 assert d['enemies'][0]['hp']==hp and not d['enemies'][0]['effects'] and d['mana_current']==mp-spell['mana'] and len(d['turn_actions'])==1
 # Melee spells reject distant targets before cost; Any bypasses ranged miss.
 d=fresh();spell=d['spells'][0];spell['reach']='Ближняя';before=deepcopy(d)
-try:e.cast_spell(d,spell,d['enemies'][0])
+try:e.cast_spell(d,spell,'enemy:1')
 except ValueError:pass
 else:raise AssertionError('Melee spell hit a distant target')
 assert d==before

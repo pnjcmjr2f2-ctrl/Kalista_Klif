@@ -16,15 +16,15 @@ assert before==d
 # Proposal validation/preview never rolls; execution determines critical hit.
 with patch.object(e.random,'random',side_effect=AssertionError('Preview rolled')):e.perform_action(deepcopy(d),'ally',a['id'],['enemy:1'],simulation=True)
 d=fresh();s=d['spells'][0];s.update(base=100,mana=0);d['spell_power']=0
-with patch.object(e.random,'random',side_effect=[.01,.99]):messages=e.cast_spell(d,s,d['enemies'][0])
+with patch.object(e.random,'random',side_effect=[.01,.99]):messages=e.cast_spell(d,s,'enemy:1')
 assert d['enemies'][0]['hp']==4850 and any('КРИТ' in m for m in messages)
 d=fresh();s=d['spells'][0];before=deepcopy(d)
-try:e.cast_spell(d,s,d['enemies'][0],crit=True)
+try:e.cast_spell(d,s,'enemy:1',crit=True)
 except ValueError:pass
 else:raise AssertionError('Forced spell crit accepted')
 assert before==d
 # Failed ranged hit never triggers a crit roll or any status.
 d['combat_active']=True;d['distances']={'enemy:1|player':'Ближняя'}
-with patch.object(e.random,'random',side_effect=[.1]):e.cast_spell(d,s,d['enemies'][0])
+with patch.object(e.random,'random',side_effect=[.1]):e.cast_spell(d,s,'enemy:1')
 assert d['enemies'][0]['hp']==5000 and not d['enemies'][0]['effects']
 print('Passed: automatic per-hit sword critical, automatic spell critical, rejected forced flags, RNG-free proposal validation and no crit after miss.')
