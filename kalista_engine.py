@@ -933,16 +933,17 @@ def kalista_dot_damage(data, kind):
 
 def roll_spell_effects(data,spell,target,hit_amount=None):
     if spell_action(spell)!='damage' or target[hp_fields(target)[0]]<=0:return []
+    caster = participant(data, 'player')
     from kalista_statuses import on_hit
-    extra=on_hit(target,spell,hit_amount or spell_raw(spell["base"],data.get("spell_power",0)),data["round"])
+    extra=on_hit(target,spell,hit_amount or spell_raw(spell["base"],caster.get("spell_power",0)),data["round"])
     from kalista_skills import rank
     sr=rank(spell);tier=int(sr>=5)+int(sr>=10)
     dot_factor=1+.2*(sr-1)
     rolls=[]
     if 'Огонь' in spell['school']:
-        rolls.append(('dot','Горение',round(kalista_dot_damage(data,'burn')*dot_factor),'Огонь',3+tier,.5+.1*tier,'burn'))
+        rolls.append(('dot','Горение',round(kalista_dot_damage(caster,'burn')*dot_factor),'Огонь',3+tier,.5+.1*tier,'burn'))
     if 'Тьма' in spell['school']:
-        rolls.extend([('dot','Проклятие',round(kalista_dot_damage(data,'curse')*dot_factor),'Тьма',3+tier,.5+.1*tier,'curse'),('weakness','Слабость',35,'Тьма',2,.35,'weakness')])
+        rolls.extend([('dot','Проклятие',round(kalista_dot_damage(caster,'curse')*dot_factor),'Тьма',3+tier,.5+.1*tier,'curse'),('weakness','Слабость',35,'Тьма',2,.35,'weakness')])
     if spell['name'] in ('Разряд бездны','Пламя души'):
         chance=.5*(1-min(.9,max(0,target.get('control_resist',0))))
         rolls.append(('fear','Страх',0,'Тьма',2,chance,'fear'))
@@ -995,19 +996,57 @@ def spell_damage_apply(data,spell,target,raw,final_damage=None):
     return result
 
 
-def cast_spell(data, spell, target_token, crit=False, final_damage=None, shield_amount=None):
-    """Validate the chosen combat token before spending resources."""
-    if data.get('distance_mode')=='meters' and is_area(spell):raise ValueError('Выбери точку массовой атаки на карте')
-    if crit:raise ValueError("Крит определяется автоматически, назначать его вручную нельзя")
-    check_action_limit(data, "player")
-    if data['hp_current']<=0: raise ValueError('У Калисты 0 HP')
-    action = spell_action(spell)
-    if action not in ("damage", "heal", "shield", "note"):
-        raise ValueError("Неизвестное действие заклинания")
-    if spell["mana"] > data["mana_current"]:
+def check_spell_resources(caster, spell):
+    """Check personal resources without requiring campaign state."""
+    if caster["hp_current"] <= 0:
+        raise ValueError("У Калисты 0 HP")
+    if spell["mana"] > caster["mana_current"]:
         raise ValueError("Не хватает маны")
     if spell.get("cd_left", 0) > 0:
         raise ValueError("Заклинание ещё на перезарядке")
+
+
+def spend_spell_resources(caster, spell, *, soul=False):
+    """Spend mana and update the caster's own spell and counters."""
+    check_spell_resources(caster, spell)
+    observe_mana_reserve(caster)
+    caster["mana_current"] -= spell["mana"]
+    caster["last_school"] = spell["school"]
+    spell["cd_left"] = spell.get("cd_max", 0)
+    if spell.get("gives") in ("pepel", "both"):
+        caster["pepel"] = min(5, caster["pepel"] + 1)
+    if spell.get("gives") in ("ten", "both"):
+        caster["ten"] = min(5, caster["ten"] + 1)
+    if soul:
+        caster["soul_flame_boost"] = False
+
+
+def spell_pepel_empowered(caster, spell, raw):
+    return bool(caster.get("pepel_empower") and "Огонь" in spell["school"]
+                and spell_action(spell) == "damage" and raw > 0 and spell["name"] != "Теневой укол")
+
+
+def cast_spell(data, spell, target_token, crit=False, final_damage=None, shield_amount=None):
+    """Apply a spell on a working copy, then install the completed result."""
+    candidate = deepcopy(data)
+    caster = participant(candidate, "player")
+    spell = next((item for item in caster["spells"] if item["id"] == spell["id"]), None)
+    if spell is None:
+        raise ValueError("Заклинание изменилось")
+    messages = _cast_spell(candidate, caster, spell, target_token, crit, final_damage, shield_amount)
+    data.clear()
+    data.update(candidate)
+    return messages
+
+
+def _cast_spell(data, caster, spell, target_token, crit, final_damage, shield_amount):
+    if data.get('distance_mode')=='meters' and is_area(spell):raise ValueError('Выбери точку массовой атаки на карте')
+    if crit:raise ValueError("Крит определяется автоматически, назначать его вручную нельзя")
+    check_action_limit(data, "player")
+    check_spell_resources(caster, spell)
+    action = spell_action(spell)
+    if action not in ("damage", "heal", "shield", "note"):
+        raise ValueError("Неизвестное действие заклинания")
     if target_token is None and action in ("heal", "shield", "damage"):
         raise ValueError("Выбери цель")
     if target_token is not None and not isinstance(target_token, str):
@@ -1017,7 +1056,7 @@ def cast_spell(data, spell, target_token, crit=False, final_damage=None, shield_
         check_reach(data,'player',dict(kind='damage',damage_type='Тьма',reach=spell.get('reach','Дальняя'),range_m=spell.get('range_m')),target_token)
     amount = spell["base"]
     if action == "shield":
-        amount = shadow_shield_amount(data) if spell["name"]=="Покров тьмы" else (spell.get("effect_value", 0) if shield_amount is None else shield_amount)
+        amount = shadow_shield_amount(caster) if spell["name"]=="Покров тьмы" else (spell.get("effect_value", 0) if shield_amount is None else shield_amount)
         nonnegative_int(amount, "Сила щита")
         if amount == 0:
             raise ValueError("Укажи силу щита: в исходных правилах её значение не задано")
@@ -1036,49 +1075,40 @@ def cast_spell(data, spell, target_token, crit=False, final_damage=None, shield_
                   "duration": spell.get("effect_duration") or None,
                   "source": f"spell:{spell['id']}", "desc": spell.get("desc", "")}
         validate_effect(effect)
-    dual, soul = spell_bonuses(data, spell)
+    dual, soul = spell_bonuses(caster, spell)
     from kalista_skills import spell_damage
-    raw = spell_damage(data,spell,dual,soul) if action == "damage" else amount
+    raw = spell_damage(caster,spell,dual,soul) if action == "damage" else amount
     if crit and action == "damage":
         raw = round(raw * 1.5)
-    empowered=bool(data.get('pepel_empower') and 'Огонь' in spell['school'] and action=='damage' and raw>0 and spell['name']!='Теневой укол')
+    empowered = spell_pepel_empowered(caster, spell, raw)
     if target is not None and action=='damage' and raw>0:
-        spell_damage_preview(data,spell,target,raw,final_damage)
-    observe_mana_reserve(data)
-    data["mana_current"] -= spell["mana"]
-    data["last_school"] = spell["school"]
-    spell["cd_left"] = spell.get("cd_max", 0)
-    if spell.get("gives") in ("pepel", "both"):
-        data["pepel"] = min(5, data["pepel"] + 1)
-    if spell.get("gives") in ("ten", "both"):
-        data["ten"] = min(5, data["ten"] + 1)
-    if soul and action == "damage":
-        data["soul_flame_boost"] = False
+        spell_damage_preview(caster,spell,target,raw,final_damage)
+    spend_spell_resources(caster, spell, soul=soul)
     messages = [f"«{spell['name']}» (−{spell['mana']} MP)" + (" · КРИТ" if crit and action == "damage" else "")]
     if target is not None and action == "damage":
         missed=bool(target_token and ranged_miss_chance(data,'player',spell,target_token) and random.random()<ranged_miss_chance(data,'player',spell,target_token))
         if missed:
             messages.append('Промах: дистанция или ослепление')
             messages.extend(counterattack(data,'player',target_token,{'hp_loss':0}))
-            if empowered:data['pepel_empower']=False
+            if empowered:caster['pepel_empower']=False
         elif raw > 0:
-            if final_damage is None and random.random()<effective_crit_chance(data):
+            if final_damage is None and random.random()<effective_crit_chance(caster):
                 raw=round(raw*1.5)
                 messages.append('КРИТ: автоматический бросок по шансу Калисты · урон ×1,5')
-            result=spell_damage_apply(data,spell,target,raw,final_damage)
+            result=spell_damage_apply(caster,spell,target,raw,final_damage)
             messages.append(damage_message(target['name'],result))
             messages.extend(counterattack(data,'player',target_token,result))
             if final_damage is not None:messages.append('Урон назначен ведущим; щит учтён')
-            if empowered:data['pepel_empower']=False
+            if empowered:caster['pepel_empower']=False
         if not missed:messages.extend(roll_spell_effects(data,spell,target,raw))
     elif action == "heal":
         result = apply_healing(target, amount)
         messages.append(f"{target['name']}: +{result['restored']} HP (избыток {result['excess']})")
     elif action in ("shield", "note"):
-        recipient = target if target is not None else participant(data, 'player')
+        recipient = target if target is not None else caster
         add_effect(recipient, effect, data["round"] if data["combat_active"] else 0)
         messages.append(f"{recipient['name']}: {spell['name']}" + (f" · щит {amount}" if action == "shield" else ""))
-    record_turn_action(data, "player", spell["name"], target["name"] if target else data["name"], " · ".join(messages))
+    record_turn_action(data, "player", spell["name"], target["name"] if target else caster["name"], " · ".join(messages))
     return messages
 
 
