@@ -117,12 +117,12 @@ def get_character(data: dict, character_id: str) -> CharacterInfo:
     raise KeyError(character_id)
 
 
-def _ally_reference(data: dict, character_id: str) -> dict:
+def _resolve_ally(data: dict, character_id: str) -> dict:
     if not isinstance(data, dict):
         raise ValueError("Состояние кампании должно быть объектом")
     for entry in _character_entries(data, required=True):
         if entry["character_id"] == character_id and entry["legacy_slot"] == ["ally"]:
-            return entry
+            return participant(data, entry["combat_token"])
     raise ValueError("ID не принадлежит персонажу из слота ally")
 
 
@@ -148,8 +148,7 @@ def _copy_ally(ally: dict) -> dict:
 
 def get_ally_state(data: dict, character_id: str) -> dict:
     """Read a detached copy of the ally referenced by the campaign registry."""
-    _ally_reference(data, character_id)
-    return _copy_ally(data["ally"])
+    return _copy_ally(_resolve_ally(data, character_id))
 
 
 def _validate_campaign_id(campaign_id: str | None) -> None:
@@ -164,6 +163,22 @@ def _validate_campaign_id(campaign_id: str | None) -> None:
             if parsed.version == 4 and parsed.hex == campaign_id:
                 return
     raise ValueError("Неверный ID кампании")
+
+
+def get_mutable_character(data: dict, character_id: str, *,
+                          state_campaign_id: str | None, active_campaign_id: str | None) -> dict:
+    """Return the live ally from a state whose campaign is still active.
+
+    The caller supplies the campaign ID captured when it loaded the state, and
+    the current active ID. Neither is stored in the game payload. None denotes
+    the original campaign within the current installation. Resolve again after
+    replacing or reloading the game state.
+    """
+    _validate_campaign_id(state_campaign_id)
+    _validate_campaign_id(active_campaign_id)
+    if state_campaign_id != active_campaign_id:
+        raise ValueError("Состояние персонажа принадлежит другой кампании")
+    return _resolve_ally(data, character_id)
 
 
 def export_ally(data: dict, character_id: str, *, campaign_id: str | None) -> dict:
@@ -183,5 +198,5 @@ def ally_from_record(data: dict, record: dict, *, campaign_id: str | None) -> di
         raise ValueError("Неверная структура записи персонажа")
     if record["campaign_id"] != campaign_id:
         raise ValueError("Запись персонажа принадлежит другой кампании")
-    _ally_reference(data, record["character_id"])
+    _resolve_ally(data, record["character_id"])
     return _copy_ally(record["state"])
