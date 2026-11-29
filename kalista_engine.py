@@ -11,7 +11,8 @@ from kalista_growth import ensure_growth,effective_item,bind_registry
 from kalista_shapes import is_area,check_area_aim,shape_targets
 from kalista_map import ensure_positions,separation,validate_ability,check_point_range,move,point
 
-CURRENT_SCHEMA_VERSION = 32
+LEGACY_SCHEMA_VERSION = 32
+CURRENT_SCHEMA_VERSION = 33
 
 ELEMENTS = ["Огонь", "Земля", "Вода", "Воздух", "Тьма", "Свет"]
 
@@ -253,9 +254,13 @@ def validate_tree(value, template, path="сохранение"):
 
 
 def migrate(saved):
+    """Normalize the historical layout, or validate an already current save."""
+    if isinstance(saved, dict) and saved.get("schema_version") == CURRENT_SCHEMA_VERSION:
+        validate_current_save(saved)
+        return deepcopy(saved)
     validate_tree(saved, DEFAULT)
     version = saved.get("schema_version", 5)
-    if version not in range(5, CURRENT_SCHEMA_VERSION + 1):
+    if version not in range(5, LEGACY_SCHEMA_VERSION + 1):
         raise ValueError("Версия сохранения не поддерживается")
     data = merge_defaults(DEFAULT, saved)
     if data["name"] in ("Калист", "Калист Клиф"):
@@ -526,8 +531,123 @@ def migrate(saved):
     initialize(data)
     from kalista_characters import initialize_character_registry
     initialize_character_registry(data, required=version >= 32)
-    data["schema_version"] = CURRENT_SCHEMA_VERSION
+    data["schema_version"] = LEGACY_SCHEMA_VERSION
     return data
+
+
+def migrate_save(saved):
+    """Read every supported on-disk schema into the current working layout."""
+    from kalista_characters import demote_kalista, promote_kalista
+
+    if not isinstance(saved, dict):
+        raise ValueError("Сохранение должно быть объектом")
+    version = saved.get("schema_version", 5)
+    if type(version) is not int or not 5 <= version <= CURRENT_SCHEMA_VERSION:
+        raise ValueError("Версия сохранения не поддерживается")
+    if version == CURRENT_SCHEMA_VERSION:
+        validate_current_save(saved)
+        return deepcopy(saved)
+    legacy = saved if version == LEGACY_SCHEMA_VERSION else migrate(saved)
+    current = promote_kalista(legacy)
+    validate_current_save(current)
+    if demote_kalista(current) != legacy:
+        raise ValueError("Преобразование сохранения изменило игровые данные")
+    return current
+
+
+def validate_current_save(data):
+    """Validate the current layout without migrating, defaulting or recalculating."""
+    from kalista_character_fields import KALISTA_ROOT_FIELDS
+    from kalista_characters import HERO_ID, list_characters
+    from kalista_player_model import validate_player_sheet
+    from kalista_rarity import validate_rarity
+    from kalista_skills import spent
+
+    if not isinstance(data, dict) or type(data.get("schema_version")) is not int or data["schema_version"] != 33:
+        raise ValueError("Ожидается сохранение схемы 33")
+    if not isinstance(data.get("characters"), dict) or data["characters"].keys() != {HERO_ID}:
+        raise ValueError("Неверное хранилище персонажей схемы 33")
+    caster = participant(data, "player")
+    list_characters(data)
+    owned = KALISTA_ROOT_FIELDS["character"]
+    personal = {key: value for key, value in DEFAULT.items() if key in owned}
+    shared = {key: value for key, value in DEFAULT.items() if key not in owned}
+    if not personal.keys() <= caster.keys() or not shared.keys() <= data.keys():
+        raise ValueError("Неполное сохранение схемы 33")
+    if caster.keys() & (KALISTA_ROOT_FIELDS["battle"] | KALISTA_ROOT_FIELDS["campaign"] | {"characters"}):
+        raise ValueError("Общие данные кампании попали в запись Калисты")
+    validate_tree(data, shared)
+    validate_tree(caster, dict(personal, effects=[{}], actions=[{}], skill_ranks={}), "Калиста")
+    if not caster["name"].strip():
+        raise ValueError("Нужно имя Калисты")
+    validate_campaign(data)
+    for token, target in participants(data) + [
+        ("npc:" + npc["id"], npc["combat"]) for npc in data["npcs"]
+    ]:
+        hp_key, cap_key = hp_fields(target)
+        nonnegative_int(target.get(hp_key), "HP")
+        nonnegative_int(target.get(cap_key), "Максимум HP")
+        if not 0 <= target[hp_key] <= target[cap_key] or target[cap_key] < 1:
+            raise ValueError(f"Неверный запас HP: {token}")
+        if "mana_current" in target or "mana_max" in target:
+            nonnegative_int(target.get("mana_current"), "Мана")
+            nonnegative_int(target.get("mana_max"), "Максимум маны")
+            if target["mana_current"] > target["mana_max"]:
+                raise ValueError(f"Мана выше максимума: {token}")
+        effects = target.get("effects", [])
+        if not isinstance(effects, list):
+            raise ValueError(f"Повреждены эффекты: {token}")
+        ids = set()
+        for effect in effects:
+            validate_effect(effect)
+            effect_id = effect.get("id")
+            if not isinstance(effect_id, str) or not effect_id or effect_id in ids:
+                raise ValueError(f"Неверный ID эффекта: {token}")
+            ids.add(effect_id)
+        if target.get("sheet_profile"):
+            validate_player_sheet(target)
+
+    for key in ("xp", "free_points"):
+        nonnegative_int(caster[key], key)
+    xp_needed(caster["level"])
+    ledger = caster.get("skill_ranks", {})
+    if any(type(rank) is not int or not 1 <= rank <= 10 for rank in ledger.values()):
+        raise ValueError("Неверный ранг навыка")
+    if sum(map(spent, ledger.values())) > caster["level"] // 4:
+        raise ValueError("Потрачено больше очков навыков, чем получено")
+    spell_ids = set()
+    for spell in caster["spells"]:
+        identifier = spell.get("id")
+        if type(identifier) is not int or identifier in spell_ids:
+            raise ValueError("Неверный или повторяющийся ID заклинания")
+        spell_ids.add(identifier)
+        for key in ("mana", "base", "cd_left", "cd_max"):
+            nonnegative_int(spell.get(key), key)
+        validate_ability(spell)
+        if spell_action(spell) not in ("damage", "heal", "shield", "note"):
+            raise ValueError("Неизвестное действие заклинания")
+    for item in caster["inventory"]:
+        validate_rarity(item)
+        validate_item_use(item.get("use"))
+
+    positions = data.get("positions", {})
+    if not isinstance(positions, dict):
+        raise ValueError("Повреждены позиции на карте")
+    archived = {"enemy:" + str(item["id"]) for item in data.get("defeated_enemies", [])}
+    for token, position in positions.items():
+        if token not in archived:
+            participant(data, token)
+        point(position)
+    nonnegative_int(data["current_turn"], "Индекс хода")
+    if data["turn_order"] and data["current_turn"] >= len(data["turn_order"]):
+        raise ValueError("Текущий ход вне очереди")
+    tokens = set()
+    for actor in data["turn_order"]:
+        token = actor_token(actor)
+        participant(data, token)
+        if token in tokens:
+            raise ValueError("Участник повторяется в очереди")
+        tokens.add(token)
 
 
 def spell_raw(base, power, dual=False, soul=False):

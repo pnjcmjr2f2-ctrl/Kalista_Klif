@@ -11,7 +11,7 @@ from kalista_campaigns import (
     DESCRIPTION_LIMIT, NAME_LIMIT, ActiveCampaign, CampaignInfo, CampaignSelection,
     campaign_catalog, campaign_save_path, create_named_campaign, list_campaigns,
 )
-from kalista_engine import DEFAULT, migrate
+from kalista_engine import DEFAULT, migrate, participant
 from kalista_storage import read_state, revision, write_state
 
 
@@ -42,11 +42,11 @@ class CampaignManagementTests(TestCase):
         self.assertIsNotNone(self.info(first).created_at)
         first_save = self.selection.save_path(first)
         state, rev = read_state(first_save)
-        self.assertEqual(state["schema_version"], legacy["schema_version"])
-        self.assertEqual(state["gold"], DEFAULT["gold"])
-        state["gold"] += 1
+        self.assertEqual(state["schema_version"], 33)
+        self.assertEqual(participant(state, "player")["gold"], DEFAULT["gold"])
+        participant(state, "player")["gold"] += 1
         write_state(first_save, state, rev, migrate)
-        self.assertEqual(read_state(self.selection.save_path(second))[0]["gold"], DEFAULT["gold"])
+        self.assertEqual(participant(read_state(self.selection.save_path(second))[0], "player")["gold"], DEFAULT["gold"])
         self.assertEqual(self.legacy.read_bytes(), old_bytes)
         self.assertEqual(self.selection.read(), ActiveCampaign())
         restarted = CampaignSelection(self.legacy, self.root)
@@ -80,7 +80,7 @@ class CampaignManagementTests(TestCase):
         original = self.info(campaign)
         path = self.selection.save_path(campaign)
         state, rev = read_state(path)
-        state["gold"] += 1
+        participant(state, "player")["gold"] += 1
         write_state(path, state, rev, migrate)
         files = {f.relative_to(path.parent): f.read_bytes() for f in path.parent.rglob("*")
                  if f.is_file() and f.name != "campaign.json"}

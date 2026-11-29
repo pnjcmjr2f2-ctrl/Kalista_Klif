@@ -39,7 +39,7 @@ with TemporaryDirectory() as directory:
  root=Path(directory);source=root/'kalista_app.py';source.write_text(Path(__file__).with_name('kalista_app.py').read_text());save=root/'kalista_save.json'
  for editing in (False,True):
   d=fresh();d['loot_batches']=[dict(battle_id='fixture',items=[dict(id='loot-staff',enemy='Враг',item=deepcopy(item),recipient='',discarded=False)])]
-  save.write_text(json.dumps(d,ensure_ascii=False))
+  d=e.migrate_save(d);save.write_text(json.dumps(d,ensure_ascii=False))
   app=AppTest.from_file(str(source),default_timeout=30);app.secrets['access']={'gm_password':'g','player_password':'p'};app.session_state['_role']='gm';app.session_state['_edit_mode']=editing;app.run();app.radio(key='page').set_value('Бой').run();assert not app.exception
   app.selectbox(key='loot_loot-staff_recipient').set_value('ally').run();assert not app.exception
   assert json.loads(save.read_text())==d,'Preview saved a change'

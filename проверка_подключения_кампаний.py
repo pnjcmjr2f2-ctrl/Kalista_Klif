@@ -8,7 +8,7 @@ from unittest.mock import patch
 from streamlit.testing.v1 import AppTest
 
 from kalista_campaigns import ActiveCampaign, CampaignChanged, CampaignSelection, create_campaign
-from kalista_engine import DEFAULT, imported_friend, migrate
+from kalista_engine import DEFAULT, imported_friend, migrate, participant
 from kalista_storage import StaleState, read_state, revision, write_state
 
 
@@ -53,13 +53,13 @@ class CampaignIntegrationTests(TestCase):
     def test_legacy_load_and_save(self):
         write_state(self.legacy, self.game("старая"), revision(""), migrate)
         gm = self.app()
-        self.assertEqual(gm.session_state["data"]["name"], "Калиста старая")
+        self.assertEqual(participant(gm.session_state["data"], "player")["name"], "Калиста старая")
         gm.toggle(key="_edit_mode").set_value(True)
         self.run_app(gm)
-        gm.session_state["data"]["gold"] += 1
+        participant(gm.session_state["data"], "player")["gold"] += 1
         self.button(gm, "💾 Сохранить").click()
         self.run_app(gm)
-        self.assertEqual(read_state(self.legacy)[0]["gold"], DEFAULT["gold"] + 1)
+        self.assertEqual(participant(read_state(self.legacy)[0], "player")["gold"], DEFAULT["gold"] + 1)
         self.assertFalse(self.selection.marker.exists())
         self.assertFalse(self.root.exists())
 
@@ -78,7 +78,7 @@ class CampaignIntegrationTests(TestCase):
         self.assertEqual(player.session_state["_active_campaign"], gm.session_state["_active_campaign"])
         self.assertTrue(any("Союзник первая" in item.value for item in player.markdown))
 
-        gm.session_state["data"]["gold"] += 7
+        participant(gm.session_state["data"], "player")["gold"] += 7
         self.run_app(gm)
         self.assertFalse(any(item.key == "campaign_choice" for item in gm.selectbox))
         self.button(gm, "Сохранить текущие правки").click()
@@ -95,17 +95,17 @@ class CampaignIntegrationTests(TestCase):
             data, _ = read_state(self.selection.save_path(campaign))
             self.assertNotEqual(data["ally"]["sheet_profile"]["notes"], "Черновик первой кампании")
         self.assertTrue(any("Союзник вторая" in item.value for item in player.markdown))
-        self.assertEqual(gm.session_state["data"]["name"], "Калиста вторая")
-        self.assertEqual(gm.session_state["data"]["gold"], DEFAULT["gold"])
+        self.assertEqual(participant(gm.session_state["data"], "player")["name"], "Калиста вторая")
+        self.assertEqual(participant(gm.session_state["data"], "player")["gold"], DEFAULT["gold"])
 
         restarted = self.app()
         self.assertEqual(restarted.session_state["_active_campaign"], self.selection.read())
         self.choose(restarted, first)
-        self.assertEqual(restarted.session_state["data"]["gold"], DEFAULT["gold"] + 7)
+        self.assertEqual(participant(restarted.session_state["data"], "player")["gold"], DEFAULT["gold"] + 7)
         self.assertEqual(self.legacy.read_bytes(), legacy)
         self.choose(restarted, None)
         self.assertEqual(self.selection.read().campaign_id, None)
-        self.assertEqual(restarted.session_state["data"]["gold"], DEFAULT["gold"])
+        self.assertEqual(participant(restarted.session_state["data"], "player")["gold"], DEFAULT["gold"])
 
     def test_active_combat_blocks_stale_selector(self):
         other = create_campaign(self.root, self.game("другая"))
@@ -139,7 +139,7 @@ class CampaignIntegrationTests(TestCase):
                 write_state(path, self.game("изменённая"), revision(""), migrate)
         with self.selection.current(active) as path:
             state, rev = read_state(path)
-            state["gold"] += 1
+            participant(state, "player")["gold"] += 1
             with patch("kalista_storage.atomic_text", side_effect=OSError("test")):
                 with self.assertRaises(OSError):
                     write_state(path, state, rev, migrate)

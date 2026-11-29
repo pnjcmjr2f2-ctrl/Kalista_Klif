@@ -35,16 +35,16 @@ def persist(root,section,values,expected,item_id=None):
         saved, revision = read_state(path)
         if saved is None and campaign_id is not None:
             raise ValueError("Сохранение кампании пустое")
-        latest = e.migrate(saved if saved is not None else deepcopy(e.DEFAULT))
+        latest = e.migrate_save(saved if saved is not None else deepcopy(e.DEFAULT))
         if item_id:
             candidate = use_player_item(latest, item_id, expected, campaign_id=campaign_id)
         else:
             candidate = edit_player_sheet(latest, section, values, expected, campaign_id=campaign_id)
-        candidate=e.migrate(candidate)
+        candidate=e.migrate_save(candidate)
         if candidate['combat_active']: e.refresh_turn_order(candidate)
         label='Предмет Шеогарата' if item_id else 'Лист игрока: '+section
         candidate['combat_log'].insert(0,label);candidate['combat_log']=candidate['combat_log'][:80]
-        try:new_revision=write_state(path,candidate,revision,e.migrate)
+        try:new_revision=write_state(path,candidate,revision,e.migrate_save)
         except StaleState:
             if attempt==0:continue
             raise ValueError('Игра обновилась; повтори сохранение')

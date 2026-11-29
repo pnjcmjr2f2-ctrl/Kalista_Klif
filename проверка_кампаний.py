@@ -5,7 +5,7 @@ from unittest.mock import patch
 from uuid import UUID
 
 from kalista_campaigns import campaign_save_path, create_campaign, list_campaigns
-from kalista_engine import DEFAULT, migrate
+from kalista_engine import DEFAULT, migrate, participant
 from kalista_storage import list_snapshots, read_state, restore_snapshot, write_state
 
 
@@ -53,14 +53,14 @@ class CampaignTests(TestCase):
         first = campaign_save_path(self.root, create_campaign(self.root, DEFAULT))
         second = campaign_save_path(self.root, create_campaign(self.root, DEFAULT))
         state, original_revision = read_state(first)
-        original_gold = state["gold"]
-        state["gold"] += 1
+        original_gold = participant(state, "player")["gold"]
+        participant(state, "player")["gold"] += 1
         updated_revision = write_state(first, state, original_revision, migrate)
-        self.assertEqual(read_state(second)[0]["gold"], original_gold)
+        self.assertEqual(participant(read_state(second)[0], "player")["gold"], original_gold)
         self.assertEqual(list_snapshots(second), [])
         snapshot, = list_snapshots(first)
         restore_snapshot(first, snapshot.name, updated_revision, migrate)
-        self.assertEqual(read_state(first)[0]["gold"], original_gold)
+        self.assertEqual(participant(read_state(first)[0], "player")["gold"], original_gold)
 
     def test_legacy_save_is_untouched(self):
         legacy = self.base / "kalista_save.json"

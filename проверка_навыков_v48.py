@@ -28,10 +28,10 @@ s.distribute(foe);assert s.rank(foe['actions'][0])==10 and foe['skill_points']==
 # Real purchase controls in both modes; persistent CAS commit, no buying on mere view.
 with TemporaryDirectory() as folder:
  root=Path(folder);appfile=root/'kalista_app.py';appfile.write_text(Path(__file__).with_name('kalista_app.py').read_text())
- data=e.migrate(deepcopy(e.DEFAULT));data['level']=21;data['ally']=e.imported_friend();e.recalc(data);data=e.migrate(data);save=root/'kalista_save.json';save.write_text(json.dumps(data,ensure_ascii=False))
+ data=e.migrate(deepcopy(e.DEFAULT));data['level']=21;data['ally']=e.imported_friend();e.recalc(data);data=e.migrate(data);save=root/'kalista_save.json';data=e.migrate_save(data);save.write_text(json.dumps(data,ensure_ascii=False))
  app=AppTest.from_file(str(appfile),default_timeout=40);app.secrets['access']={'gm_password':'g','player_password':'p'};app.session_state['_role']='gm';app.session_state['_edit_mode']=False;app.run();app.radio(key='page').set_value('Заклинания').run();assert not app.exception
  assert json.loads(save.read_text())==data
  button=next(b for b in app.button if str(b.key).startswith('skill_buy_player_spell:'));button.click().run();assert not app.exception
- actual=json.loads(save.read_text());assert actual['skill_points']==4
+ actual=e.participant(json.loads(save.read_text()),'player');assert actual['skill_points']==4
  assert len(actual['skill_ranks'])==1
 print('Skill budget, cumulative costs, ranks, effective damage, no compounding, level accrual, enemy distribution, UI purchase and persistence OK')

@@ -4,16 +4,17 @@ from pathlib import Path
 from shutil import copyfile
 from tempfile import TemporaryDirectory
 from unittest import TestCase, main
+from unittest.mock import patch
 
+from streamlit.runtime.memory_media_file_storage import MemoryMediaFileStorage
 from streamlit.testing.v1 import AppTest
 
 import kalista_engine as engine
 from kalista_character_fields import KALISTA_ROOT_FIELDS
 from kalista_compare import totals
 from kalista_characters import REGISTRY_FIELD
-from kalista_storage import read_state
+from kalista_storage import load_current_state, migration_backup_path, read_state
 from проверка_боевых_циклов_калисты import fixture
-from проверка_ходов_калисты import placement
 
 
 class KalistaInterfaceTests(TestCase):
@@ -50,12 +51,24 @@ class KalistaInterfaceTests(TestCase):
         }
         spell = source["spells"][0]
         spell.update(reach="Любая", area_shape="circle", area_radius_m=0, cd_left=0)
+        slot = "Оружие 1 (посох)"
+        source.setdefault("equipment_reserve", []).append(dict(deepcopy(source["equipment"][slot]),
+                                                 id="integration-gear", slot=slot, name="Проверочный посох"))
+        area = source["spells"][1]
+        area.update(reach="Любая", area_shape="circle", area_radius_m=1, cd_left=0)
         source["enemies"][0]["hp"] = 1
+        source["enemies"].append(dict(deepcopy(source["enemies"][0]), id=2, name="Вторая цель"))
+        item = dict(id="integration-loot", name="Проверочная добыча", rarity="Обычный",
+                    type="Прочее", qty=1, desc="", use=None, gear=None)
+        source["loot_batches"] = [dict(battle_id="fixture", items=[
+            dict(id=item["id"], enemy="Источник", item=item, recipient="", discarded=False),
+        ])]
         source["distance_mode"] = "meters"
-        source["positions"].update(player=[0, 0], ally=[5, 0], **{"enemy:1": [4, 0]})
+        source["positions"].update(player=[0, 0], ally=[5, 0], **{"enemy:1": [4, 0], "enemy:2": [12, 0]})
         results = []
         for detached in (False, True):
-            with self.subTest(detached=detached), placement(deepcopy(source), detached) as state:
+            with self.subTest(native=detached):
+                state = engine.migrate_save(source) if detached else deepcopy(source)
                 before = deepcopy(state)
                 engine.participant(state, "player")["pepel"] = 4
                 rejected = deepcopy(state)
@@ -70,14 +83,18 @@ class KalistaInterfaceTests(TestCase):
                     copyfile(Path(__file__).with_name(script.name), script)
                     save = root / "kalista_save.json"
                     save.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
-                    _, revision = read_state(save)
+                    original = save.read_bytes()
                     app = AppTest.from_file(str(script), default_timeout=15)
                     app.secrets["access"] = {"gm_password": "g", "player_password": "p"}
                     app.session_state["_role"] = "gm"
                     app.session_state["_edit_mode"] = True
-                    app.session_state["_save_revision"] = revision
-                    app.session_state["data"] = state
                     self.rerun(app)
+                    saved, _ = read_state(save)
+                    self.assertEqual(saved["schema_version"], 33)
+                    if detached:
+                        self.assertFalse(migration_backup_path(save).exists())
+                    else:
+                        self.assertEqual(migration_backup_path(save).read_bytes(), original)
                     self.assertTrue(any("Калиста Клиф" in item.value for item in app.markdown))
                     self.assertTrue(any("HP 119/" in item.proto.text for item in app.get("progress")))
                     visible = engine.public_player_state(app.session_state["data"])
@@ -88,6 +105,17 @@ class KalistaInterfaceTests(TestCase):
                     for page in ("Экипировка", "Характеристики", "Инвентарь", "Заклинания", "Квесты"):
                         app.radio(key="page").set_value(page)
                         self.rerun(app)
+                    app.radio(key="page").set_value("Экипировка")
+                    self.rerun(app)
+                    equip = next(button for button in app.button if str(button.key).startswith("edit_root_equip_"))
+                    self.click(app, equip.key)
+                    app.radio(key="page").set_value("Заклинания")
+                    self.rerun(app)
+                    self.click(app, f"skill_buy_player_spell:{spell['id']}")
+                    self.assertEqual(engine.participant(app.session_state["data"], "player")["skill_points"],
+                                     source["skill_points"] - 1)
+                    app.radio(key="page").set_value("Квесты")
+                    self.rerun(app)
                     app.text_area(key="quest_personal_notes").set_value("Заметка из интерфейса")
                     next(button for button in app.button if button.label == "Сохранить заметки").click()
                     self.rerun(app)
@@ -117,8 +145,20 @@ class KalistaInterfaceTests(TestCase):
                     self.click(app, f"cast_{spell['id']}")
                     current = app.session_state["data"]
                     self.assertEqual(engine.participant(current, "enemy:1")["hp"], 0)
+                    initial_round = current["round"]
+                    for _ in range(len(current["turn_order"])):
+                        self.click(app, "battle_next")
+                        if app.session_state["data"]["round"] > initial_round:
+                            break
+                    self.assertGreater(app.session_state["data"]["round"], initial_round)
+                    app.selectbox(key="battle_spell").set_value(area["id"])
+                    app.selectbox(key="turn_target_player").set_value("enemy:2")
+                    self.rerun(app)
+                    self.click(app, f"cast_area_{area['id']}")
+                    self.assertEqual(engine.participant(app.session_state["data"], "enemy:2")["hp"], 0)
                     self.click(app, "battle_finish_visible")
                     self.assertFalse(app.session_state["data"]["combat_active"])
+                    self.click(app, "loot_integration-loot_assign")
                     self.click(app, "battle_long_rest")
 
                     saved, _ = read_state(save)
@@ -128,10 +168,26 @@ class KalistaInterfaceTests(TestCase):
                     self.assertEqual(restored["effects"], [])
                     self.assertFalse(restored["pepel_empower"])
                     self.assertTrue(all(item["cd_left"] == 0 for item in restored["spells"]))
-                    self.assertEqual(restored["xp"], source["xp"] + 96)
+                    self.assertEqual(restored["xp"], source["xp"] + 192)
+                    self.assertTrue(any(row["name"] == item["name"] for row in restored["inventory"]))
                     self.assertEqual(saved["positions"], {key: source["positions"][key] for key in ("player", "ally")})
-                    if detached:
-                        self.assertFalse(saved.keys() & KALISTA_ROOT_FIELDS["character"])
+                    self.assertFalse(saved.keys() & KALISTA_ROOT_FIELDS["character"])
+                    restarted = AppTest.from_file(str(script), default_timeout=15)
+                    restarted.secrets["access"] = app.secrets["access"]
+                    restarted.session_state["_role"] = "gm"
+                    restarted.session_state["_edit_mode"] = True
+                    raw = save.read_bytes()
+                    media = MemoryMediaFileStorage("/mock/media")
+                    with patch("streamlit.testing.v1.app_test.MemoryMediaFileStorage", return_value=media):
+                        self.rerun(restarted)
+                    export = next(button for button in restarted.get("download_button")
+                                  if "Экспорт сохранения" in button.proto.label)
+                    exported = root / "export.json"
+                    exported.write_bytes(media.get_file(export.proto.url.rsplit("/", 1)[-1]).content)
+                    self.assertEqual(load_current_state(exported)[0], saved)
+                    self.assertFalse(migration_backup_path(exported).exists())
+                    self.assertEqual(restarted.session_state["data"], saved)
+                    self.assertEqual(save.read_bytes(), raw)
                     results.append(self.snapshot(saved))
         self.assertEqual(results[:1], results[1:])
 

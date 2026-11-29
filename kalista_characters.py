@@ -74,7 +74,8 @@ def _character_entries(data: dict, *, required: bool = False) -> list[dict]:
         legacy = _LEGACY_CHARACTERS.get(character_id)
         if legacy is not None:
             _, legacy_token, slot = legacy
-            if token != legacy_token or entry["legacy_slot"] != list(slot):
+            expected_slot = None if data.get("schema_version") == 33 and character_id == HERO_ID else list(slot)
+            if token != legacy_token or entry["legacy_slot"] != expected_slot:
                 raise ValueError("Неверная ссылка на исходного персонажа")
         elif entry["legacy_slot"] is not None:
             raise ValueError("Неизвестное расположение исходного персонажа")
@@ -96,15 +97,27 @@ def _legacy_target(data: dict, entry: dict) -> dict:
     return target
 
 
+def _registered_target(data: dict, entry: dict) -> dict:
+    if entry["character_id"] == HERO_ID and data.get("schema_version") == 33:
+        roster = data.get("characters")
+        target = roster.get(HERO_ID) if isinstance(roster, dict) else None
+        if not isinstance(target, dict):
+            raise ValueError("В реестре отсутствуют данные Калисты")
+        if data.keys() & KALISTA_ROOT_FIELDS["character"]:
+            raise ValueError("Конфликт данных Калисты в корне и реестре")
+        return target
+    return _legacy_target(data, entry)
+
+
 def _entry_name(data: dict, entry: dict) -> str:
     try:
-        if entry["legacy_slot"] is None:
+        if entry["legacy_slot"] is None and entry["character_id"] != HERO_ID:
             # Non-legacy entries can still describe existing enemies and NPCs.
             from kalista_engine import participant
 
             target = participant(data, entry["combat_token"])
         else:
-            target = _legacy_target(data, entry)
+            target = _registered_target(data, entry)
         name = target["name"]
     except (KeyError, TypeError, ValueError) as exc:
         raise ValueError("В реестре есть ссылка на отсутствующего персонажа") from exc
@@ -116,8 +129,8 @@ def _entry_name(data: dict, entry: dict) -> str:
 def _resolve_legacy_combatant(data: dict, combat_token: str, *, required: bool) -> dict:
     """Resolve a legacy combat token within the supplied state, without engine calls."""
     for entry in _character_entries(data, required=required):
-        if entry["combat_token"] == combat_token and entry["legacy_slot"] is not None:
-            target = _legacy_target(data, entry)
+        if entry["combat_token"] == combat_token and (entry["legacy_slot"] is not None or entry["character_id"] == HERO_ID):
+            target = _registered_target(data, entry)
             if not isinstance(target.get("name"), str):
                 raise ValueError("В реестре есть ссылка на персонажа с неверным именем")
             return target
@@ -296,3 +309,35 @@ def restore_kalista(record: dict, remainder: dict) -> dict:
     state = _copy_kalista_state({**remainder, **fields})
     _validate_kalista_state(state)
     return state
+
+
+
+def promote_kalista(state: dict) -> dict:
+    """Move the verified schema-32 hero into the schema-33 registry."""
+    known = set().union(*KALISTA_ROOT_FIELDS.values())
+    ambiguous = (state.keys() - known) | {
+        key for key in KALISTA_ROOT_FIELDS["unclassified"] if state.get(key, "") != ""
+    }
+    if ambiguous:
+        raise ValueError("Не определено расположение полей: " + ", ".join(sorted(ambiguous)))
+    record, result = extract_kalista(state)
+    result["schema_version"] = 33
+    result["characters"] = {HERO_ID: record["fields"]}
+    for entry in result[REGISTRY_FIELD]:
+        if entry["character_id"] == HERO_ID:
+            entry["legacy_slot"] = None
+    return result
+
+
+def demote_kalista(state: dict) -> dict:
+    """Reconstruct the legacy layout for a compatible schema-33 payload."""
+    if state.get("schema_version") != 33 or set(state.get("characters", {})) != {HERO_ID}:
+        raise ValueError("Это состояние нельзя представить в схеме 32")
+    caster = _resolve_legacy_combatant(state, "player", required=True)
+    remainder = {key: value for key, value in state.items() if key != "characters"}
+    remainder["schema_version"] = 32
+    remainder[REGISTRY_FIELD] = [
+        dict(entry, legacy_slot=[]) if entry["character_id"] == HERO_ID else entry
+        for entry in state[REGISTRY_FIELD]
+    ]
+    return restore_kalista({"character_id": HERO_ID, "fields": caster}, remainder)

@@ -77,7 +77,7 @@ with TemporaryDirectory() as directory:
  root=Path(directory);source=root/'kalista_app.py';source.write_text(Path(__file__).with_name('kalista_app.py').read_text());save=root/'kalista_save.json'
  for role in ('gm','player'):
   for editing in (False,True):
-   d,s=fresh();save.write_text(json.dumps(d,ensure_ascii=False));app=AppTest.from_file(str(source),default_timeout=30);app.secrets['access']={'gm_password':'g','player_password':'p'};app.session_state['_role']=role;app.session_state['_edit_mode']=editing;app.run()
+   d,s=fresh();d=e.migrate_save(d);save.write_text(json.dumps(d,ensure_ascii=False));app=AppTest.from_file(str(source),default_timeout=30);app.secrets['access']={'gm_password':'g','player_password':'p'};app.session_state['_role']=role;app.session_state['_edit_mode']=editing;app.run()
    app.radio(key='page' if role=='gm' else 'player_section').set_value('Бой').run();assert not app.exception,(role,editing,app.exception)
    if role=='gm':
     app.selectbox(key='battle_spell').set_value(s['id']).run();assert not app.exception
@@ -86,6 +86,6 @@ with TemporaryDirectory() as directory:
    assert json.loads(save.read_text())==d,'Viewing metric map changed save'
    if role=='gm' and not editing:
     app.button(key='cast_area_'+str(s['id'])).click().run();assert not app.exception
-    actual=json.loads(save.read_text());assert actual['mana_current']==d['mana_current']-s['mana']
+    actual=json.loads(save.read_text());assert e.participant(actual,'player')['mana_current']==e.participant(d,'player')['mana_current']-s['mana']
     assert len([x for x in actual['turn_actions'] if x['counts']])==1
 print('Passed: 80m cast / 10m area boundaries, full independent hits, resistances and crit/DoT rolls, one cost/action/CD, 5m melee, 30m movement, no second move, no self counter, skill areas and metric UI both roles/modes.')

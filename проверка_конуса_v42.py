@@ -46,7 +46,7 @@ with TemporaryDirectory() as folder:
  root=Path(folder);source=root/'kalista_app.py';source.write_text(Path(__file__).with_name('kalista_app.py').read_text());save=root/'kalista_save.json'
  for role in ('gm','player'):
   for editing in (False,True):
-   d,s=fresh();save.write_text(json.dumps(d,ensure_ascii=False));app=AppTest.from_file(str(source),default_timeout=30);app.secrets['access']={'gm_password':'g','player_password':'p'};app.session_state['_role']=role;app.session_state['_edit_mode']=editing;app.run()
+   d,s=fresh();d=e.migrate_save(d);save.write_text(json.dumps(d,ensure_ascii=False));app=AppTest.from_file(str(source),default_timeout=30);app.secrets['access']={'gm_password':'g','player_password':'p'};app.session_state['_role']=role;app.session_state['_edit_mode']=editing;app.run()
    app.radio(key='page' if role=='gm' else 'player_section').set_value('Заклинания' if role=='gm' else 'Заклинания и способности').run();assert not app.exception
    assert any(x.label=='Форма области' for x in app.selectbox)==editing
    app.radio(key='page' if role=='gm' else 'player_section').set_value('Бой').run();assert not app.exception
@@ -57,12 +57,12 @@ with TemporaryDirectory() as folder:
 print('Passed: radial/angular boundaries, rotation, aim distance independence, caster excluded, allies hit, independent full damage, one mana/action/CD, invalid directions and forged targets atomic, both pipelines and roles, developer-only settings.')
 
 with TemporaryDirectory() as folder:
- root=Path(folder);source=root/'kalista_app.py';source.write_text(Path(__file__).with_name('kalista_app.py').read_text());save=root/'kalista_save.json';d,s=fresh();save.write_text(json.dumps(d,ensure_ascii=False))
+ root=Path(folder);source=root/'kalista_app.py';source.write_text(Path(__file__).with_name('kalista_app.py').read_text());save=root/'kalista_save.json';d,s=fresh();d=e.migrate_save(d);save.write_text(json.dumps(d,ensure_ascii=False))
  app=AppTest.from_file(str(source),default_timeout=30);app.secrets['access']={'gm_password':'g','player_password':'p'};app.session_state['_role']='gm';app.session_state['_edit_mode']=True;app.run();app.radio(key='page').set_value('Заклинания').run()
- other=next(x for x in d['spells'] if x['area_shape']=='circle');prefix='spell_shape_'+str(other['id'])
+ other=next(x for x in e.participant(d,'player')['spells'] if x['area_shape']=='circle');prefix='spell_shape_'+str(other['id'])
  app.selectbox(key=prefix+'_shape').set_value('cone')
  button=app.button(key=prefix+'_save')
  button.click().run();assert not app.exception and any('больше 0' in x.value for x in app.error);assert json.loads(save.read_text())==d
  app.selectbox(key=prefix+'_shape').set_value('cone');app.number_input(key=prefix+'_length').set_value(20.);button=app.button(key=prefix+'_save');button.click().run();assert not app.exception
- actual=json.loads(save.read_text());changed=next(x for x in actual['spells'] if x['id']==other['id']);assert changed['area_shape']=='cone' and changed['cone_length_m']==20
+ actual=json.loads(save.read_text());changed=next(x for x in e.participant(actual,'player')['spells'] if x['id']==other['id']);assert changed['area_shape']=='cone' and changed['cone_length_m']==20
 print('Passed: incomplete cone form stays editable and never writes invalid shape; valid form persists.')

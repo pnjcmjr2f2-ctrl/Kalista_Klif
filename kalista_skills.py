@@ -127,10 +127,10 @@ def render(data, owner, path, *, campaign_id=None):
                     latest, revision = read_state(Path(path))
                     if latest is None and owner == 'ally':
                         raise ValueError('Сохранение кампании пустое')
-                    latest = e.migrate(latest)
+                    latest = e.migrate_save(latest)
                     if hero(latest, owner, campaign_id=campaign_id)['skill_ranks']!=actor['skill_ranks']:raise ValueError('Ранги изменились; обнови страницу')
                     upgrade(latest, owner, key, campaign_id=campaign_id);e.recalc(latest)
-                    revision=write_state(Path(path),latest,revision,e.migrate)
+                    revision=write_state(Path(path),latest,revision,e.migrate_save)
                     if st.session_state.get('_role')=='gm':
                         st.session_state['data']=latest;st.session_state['_committed_data']=deepcopy(latest);st.session_state['_save_revision']=revision
                     st.rerun()
@@ -142,7 +142,7 @@ def render(data, owner, path, *, campaign_id=None):
                 latest, revision = read_state(Path(path))
                 if latest is None and owner == 'ally':
                     raise ValueError('Сохранение кампании пустое')
-                latest = e.migrate(latest)
+                latest = e.migrate_save(latest)
                 if latest['combat_active']:
                     raise ValueError('Бой уже начался; сброс недоступен')
                 current_actor = hero(latest, owner, campaign_id=campaign_id)
@@ -150,7 +150,7 @@ def render(data, owner, path, *, campaign_id=None):
                     raise ValueError('Ранги изменились; обнови страницу')
                 current_actor['skill_ranks'] = {}
                 initialize(latest, campaign_id=campaign_id)
-                revision = write_state(Path(path), latest, revision, e.migrate)
+                revision = write_state(Path(path), latest, revision, e.migrate_save)
                 st.session_state['data'] = latest
                 st.session_state['_committed_data'] = deepcopy(latest)
                 st.session_state['_save_revision'] = revision

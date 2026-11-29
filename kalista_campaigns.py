@@ -12,7 +12,7 @@ from tempfile import TemporaryDirectory
 from pathlib import Path
 from uuid import uuid4
 
-from kalista_engine import DEFAULT, migrate
+from kalista_engine import DEFAULT, migrate_save
 from kalista_storage import atomic_text, history_path, locked, read_state, revision, write_state
 
 _CAMPAIGN_ID = re.compile(r"[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15}")
@@ -133,7 +133,7 @@ def _publish_campaign(root: Path, directory: Path, state: dict, info: CampaignIn
         staging = Path(temp) / "campaign"
         staging.mkdir(mode=0o700)
         path = staging / _SAVE_NAME
-        write_state(path, state, revision(""), migrate)
+        write_state(path, state, revision(""), migrate_save)
         if info is not None:
             _write_info(path, info)
         staging.rename(directory)
@@ -152,7 +152,7 @@ def _registry(root):
 
 def create_campaign(root: Path, initial_state: dict) -> str:
     """Initialize a save for programmatic callers without display metadata."""
-    state = migrate(initial_state)
+    state = migrate_save(initial_state)
     with _registry(root) as root:
         while True:
             campaign_id = uuid4().hex
@@ -181,7 +181,7 @@ def create_named_campaign(root: Path, request_id: str, name: str, description: s
             request_id, name, description, datetime.now(timezone.utc).isoformat(timespec="seconds"),
             version=uuid4().hex,
         )
-        _publish_campaign(root, path.parent, migrate(DEFAULT), info)
+        _publish_campaign(root, path.parent, migrate_save(DEFAULT), info)
         return request_id
 
 
@@ -242,13 +242,13 @@ class CampaignSelection:
     def switch(self, expected: ActiveCampaign, target_id: str | None) -> ActiveCampaign:
         with self.current(expected) as source:
             saved, _ = read_state(source)
-            if saved is not None and migrate(saved)["combat_active"]:
+            if saved is not None and migrate_save(saved)["combat_active"]:
                 raise ValueError("Во время боя нельзя переключать кампанию")
             target, _ = read_state(self.save_path(target_id))
             if target is None and target_id is not None:
                 raise ValueError("Сохранение кампании пустое")
             if target is not None:
-                migrate(target)
+                migrate_save(target)
             if target_id == expected.campaign_id:
                 return expected
             active = ActiveCampaign(target_id, uuid4().hex)

@@ -47,7 +47,7 @@ with tempfile.TemporaryDirectory() as folder:
     except ValueError:pass
     # New session needs no in-memory history.
     assert undo_entries(p)
-    restored,rev=undo_state(p,rev,e.migrate);assert restored==d
+    restored,rev=undo_state(p,rev,e.migrate);assert restored==e.migrate_save(d)
     n,rev,msg=apply_player_action(p,restored,a['id'],['enemy:991'])
     after,rev=finish_player_turn(p,n);assert after['turn_serial']!=n['turn_serial']
     try:finish_player_turn(p,n);raise AssertionError('Old turn ended twice')

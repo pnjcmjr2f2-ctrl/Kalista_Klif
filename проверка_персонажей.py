@@ -6,7 +6,7 @@ from unittest import TestCase, main
 
 from kalista_campaigns import CampaignSelection, campaign_catalog, campaign_save_path, create_campaign
 from kalista_characters import REGISTRY_FIELD, get_character, list_characters
-from kalista_engine import CURRENT_SCHEMA_VERSION, DEFAULT, imported_friend, migrate, participant
+from kalista_engine import LEGACY_SCHEMA_VERSION, DEFAULT, imported_friend, migrate, participant
 from kalista_storage import read_state, write_state
 
 
@@ -85,7 +85,7 @@ class RegistryTests(TestCase):
     def test_legacy_migration_preserves_all_game_data(self):
         original = deepcopy(self.legacy)
         updated = migrate(self.legacy)
-        self.assertEqual(updated["schema_version"], CURRENT_SCHEMA_VERSION)
+        self.assertEqual(updated["schema_version"], LEGACY_SCHEMA_VERSION)
         self.assertEqual(updated[REGISTRY_FIELD], [
             {"character_id": "legacy:hero", "legacy_slot": [],
              "controller_role": "gm", "combat_token": "player"},

@@ -26,7 +26,10 @@ from kalista_campaigns import (
     campaign_catalog, create_named_campaign,
 )
 from kalista_characters import campaign_companion
-from kalista_storage import read_state, write_state, StaleState, create_snapshot, list_snapshots, restore_snapshot, undo_entries
+from kalista_storage import (
+    StaleState, create_snapshot, list_snapshots, load_current_state,
+    restore_snapshot, undo_entries, write_state,
+)
 from kalista_engine import (
     CURRENT_SCHEMA_VERSION, DAMAGE_TYPES, DEFAULT, EFFECT_KINDS, ELEMENTS, MAX_LEVEL,
     RARITIES, action_amount, action_template, activate_pepel, activate_scene, activate_shadow_invisibility,
@@ -36,7 +39,7 @@ from kalista_engine import (
     damage_message, damage_preview, default_opponent, delete_npc, delete_scene,
     distance_between, effect_lifetime, effective_crit_chance, effective_defense, end_combat,
     evasion_chance, exclude_from_queue, exclude_from_queue_after_delete, gen_enemy, get_current_actor,
-    hp_fields, imported_friend, invalidate_player_requests, kalista_dot_damage, migrate,
+    hp_fields, imported_friend, invalidate_player_requests, kalista_dot_damage, migrate_save,
     move_in_queue, npc_battle_token, npc_record, observe_mana_reserve, participant,
     participant_label, participants, perform_action, preview_action, public_player_state,
     ranged_miss_chance, rarity_badge, rarity_label, reach_label, recalc,
@@ -121,28 +124,27 @@ def render_campaign_sheet(section, data):
         render_player_sheet_section(section, data, path.parent)
 
 
-def read_active_game(path):
-    saved, revision = read_state(path)
-    if saved is None and st.session_state['_active_campaign'].campaign_id is not None:
-        raise ValueError("Сохранение кампании пустое")
-    return saved, revision
+def read_active_game():
+    try:
+        saved, revision = campaign_write(load_current_state)
+        if saved is None and st.session_state['_active_campaign'].campaign_id is not None:
+            raise ValueError("Сохранение кампании пустое")
+        return saved, revision
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        st.error(f"Сохранение не загружено: {exc}. Исходный файл оставлен без изменений.")
+        st.info("Проверь файл выбранной кампании и его резервную копию.")
+        st.stop()
 
 
 def load():
-    try:
-        saved, revision = read_active_game(active_save_path())
-        st.session_state["_save_revision"] = revision
-        if saved is None: return migrate(deepcopy(DEFAULT))
-        return migrate(saved)
-    except (OSError, ValueError, TypeError, KeyError) as exc:
-        st.error(f"Сохранение не загружено: {exc}. Исходный файл оставлен без изменений.")
-        st.info("Проверь файл выбранной кампании и его резервную копию kalista_save.json.bak.")
-        st.stop()
+    saved, revision = read_active_game()
+    st.session_state["_save_revision"] = revision
+    return saved if saved is not None else migrate_save(DEFAULT)
 
 
 def save(d, *, retain_draft=False):
     try:
-        st.session_state['_save_revision'] = campaign_write(write_state, d, st.session_state['_save_revision'], migrate)
+        st.session_state['_save_revision'] = campaign_write(write_state, d, st.session_state['_save_revision'], migrate_save)
         return True
     except StaleState:
         if retain_draft:
@@ -309,7 +311,7 @@ def commit_current(label=None, *, retain_draft=False, candidate=None):
 def undo_last_action():
     from kalista_storage import undo_state
     try:
-        restored,revision=campaign_write(undo_state,st.session_state['_save_revision'],migrate)
+        restored,revision=campaign_write(undo_state,st.session_state['_save_revision'],migrate_save)
         st.session_state.data=restored
         st.session_state['_committed_data']=deepcopy(restored)
         st.session_state['_save_revision']=revision
@@ -1025,9 +1027,9 @@ def render_battle_workstation(data,source,target_key,player_mode=False):
 def render_battle(data):
     sync_campaign()
     data=st.session_state.get("data",data)
-    latest,revision=read_active_game(active_save_path())
+    latest,revision=read_active_game()
     if latest is not None and revision != st.session_state.get('_save_revision') and not has_pending_changes():
-        data=migrate(latest);recalc(data)
+        data=latest;recalc(data)
         st.session_state['data']=data
         st.session_state['_committed_data']=deepcopy(data)
         st.session_state['_save_revision']=revision
@@ -1498,9 +1500,8 @@ def submit_player_action(data, aid, victims, critical=False, destination=None, a
 @st.fragment(run_every='3s')
 def render_live_battle():
     sync_campaign()
-    latest,_=read_active_game(active_save_path())
+    latest,_=read_active_game()
     if latest is None:return
-    latest=migrate(latest)
     caster = participant(latest, "player")
     if latest['combat_active']:
         actor=get_current_actor(latest)
@@ -1758,7 +1759,7 @@ def render_backups():
             st.caption('Восстановление заменит текущую игру выбранным снимком. Текущая версия останется в автоматических снимках.')
             if st.button('Восстановить выбранный снимок',key='snapshot_restore'):
                 try:
-                    campaign_write(restore_snapshot,name,st.session_state['_save_revision'],migrate)
+                    campaign_write(restore_snapshot,name,st.session_state['_save_revision'],migrate_save)
                     for key in list(st.session_state):
                         if key not in ('_role', '_active_campaign'):del st.session_state[key]
                     st.rerun()
@@ -1769,8 +1770,8 @@ def render_backups():
 @st.fragment(run_every='3s')
 def render_player():
     sync_campaign()
-    latest,revision=read_active_game(active_save_path())
-    data=migrate(latest if latest is not None else deepcopy(DEFAULT))
+    latest,revision=read_active_game()
+    data = latest if latest is not None else migrate_save(DEFAULT)
     campaign_id = st.session_state['_active_campaign'].campaign_id
     ally = campaign_companion(data, campaign_id=campaign_id)
     public=public_player_state(data)
@@ -1823,8 +1824,8 @@ def render_player():
 @st.fragment(run_every='3s')
 def render_sidebar_status():
     sync_campaign()
-    latest,_=read_active_game(active_save_path())
-    data=migrate(latest) if latest is not None else st.session_state.data
+    latest,_=read_active_game()
+    data=latest if latest is not None else st.session_state.data
     caster = participant(data, "player")
     st.caption(f"Ур.{caster['level']} · {caster['class']}")
     with st.container(key='sidebar_health'):
@@ -1882,7 +1883,7 @@ data=st.session_state.data
 if data.get("schema_version", 5) < CURRENT_SCHEMA_VERSION:
     if st.session_state.get("_committed_data") == data:
         st.session_state.pop("_committed_data")
-    data = migrate(data)
+    data = migrate_save(data)
     st.session_state.data = data
 if st.session_state.pop("_reset_resource_widgets", False):
     st.session_state.pop("ah", None)
@@ -1934,7 +1935,7 @@ with st.sidebar:
         imported = st.file_uploader("Импорт сохранения", type=["json"])
         if imported is not None and st.button("Применить импорт"):
             try:
-                restored = migrate(json.loads(imported.getvalue().decode("utf-8-sig")))
+                restored = migrate_save(json.loads(imported.getvalue().decode("utf-8-sig")))
                 recalc(restored)
                 if save(restored):
                     st.session_state.data = restored
@@ -1945,7 +1946,7 @@ with st.sidebar:
                 st.error(f"Импорт отменён: {exc}")
         reset_confirm = st.checkbox("Подтверждаю сброс к исходной Калисте")
         if st.button("🔄 Сброс",use_container_width=True, disabled=not reset_confirm):
-            restored = migrate(deepcopy(DEFAULT)); recalc(restored)
+            restored = migrate_save(deepcopy(DEFAULT)); recalc(restored)
             if save(restored):
                 st.session_state.data = restored
                 for key in list(st.session_state):

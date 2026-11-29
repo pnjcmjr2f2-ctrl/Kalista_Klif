@@ -23,17 +23,60 @@ def locked(path):
         try: yield
         finally: fcntl.flock(handle, fcntl.LOCK_UN)
 
+def _save_text(path):
+    return Path(path).read_bytes().decode("utf-8")
+
+
+def migration_backup_path(path):
+    return Path(path).with_suffix(".pre-v33.json")
+
+
+def _backup_before_upgrade(path, old):
+    backup = migration_backup_path(path)
+    if backup.is_symlink():
+        raise ValueError("Резервная копия миграции является символической ссылкой")
+    if backup.exists():
+        if _save_text(backup) == old:
+            return
+        backup = path.with_suffix(f".pre-v33-{revision(old)}.json")
+        if backup.is_symlink():
+            raise ValueError("Резервная копия миграции является символической ссылкой")
+        if backup.exists():
+            if _save_text(backup) != old:
+                raise ValueError("Резервная копия миграции не совпадает с исходником")
+            return
+    atomic_text(backup, old)
+
+
+def load_current_state(path):
+    """Migrate and commit an old save under revision checking; validate current saves."""
+    from kalista_engine import CURRENT_SCHEMA_VERSION, migrate_save
+
+    saved, expected = read_state(path)
+    if saved is None:
+        return None, expected
+    candidate = migrate_save(saved)
+    if saved.get("schema_version") != CURRENT_SCHEMA_VERSION:
+        expected = write_state(path, candidate, expected, migrate_save)
+    return candidate, expected
+
+
 def read_state(path):
     path = Path(path)
     with locked(path):
-        text = path.read_text(encoding='utf-8') if path.exists() else ''
-    return (json.loads(text) if text else None), revision(text)
+        if not path.exists():
+            return None, revision('')
+        text = _save_text(path)
+    state = json.loads(text)
+    if not isinstance(state, dict):
+        raise ValueError("Сохранение должно быть объектом")
+    return state, revision(text)
 
 def atomic_text(path, text):
     path = Path(path)
     temp = None
     try:
-        with tempfile.NamedTemporaryFile('w', encoding='utf-8', dir=path.parent, delete=False) as handle:
+        with tempfile.NamedTemporaryFile('w', encoding='utf-8', newline='', dir=path.parent, delete=False) as handle:
             temp = Path(handle.name)
             handle.write(text); handle.flush(); os.fsync(handle.fileno())
         os.replace(temp, path)
@@ -45,23 +88,43 @@ def write_state(path, state, expected_revision, validator):
     payload = json.dumps(state, ensure_ascii=False, indent=2, allow_nan=False)
     validator(state)
     with locked(path):
-        old = path.read_text(encoding='utf-8') if path.exists() else ''
+        old = _save_text(path) if path.exists() else ''
         if revision(old) != expected_revision: raise StaleState('Другой экран уже изменил игру')
         if old == payload: return revision(old)
         if old:
-            snapshot_text(path,old,"auto")
-            validator(json.loads(old))
-            atomic_text(path.with_suffix('.json.bak'), old)
-        if old:
-            entries=_history(path)
-            if entries and entries[-1]['after']!=revision(old):entries=[]
-            previous=json.loads(old)
-            changed_log=state.get('combat_log',[])!=previous.get('combat_log',[])
-            label=state.get('combat_log',['Редактирование'])[0] if changed_log and state.get('combat_log') else 'Редактирование'
-            entries.append(dict(before=old,after=revision(payload),label=label[:200]))
-            atomic_text(history_path(path),json.dumps(entries[-30:],ensure_ascii=False))
-            history_path(path).chmod(0o600)
-        atomic_text(path, payload)
+            previous = json.loads(old)
+            validated_previous = validator(previous)
+            old_version = previous.get("schema_version", 5)
+            new_version = state.get("schema_version", 5)
+            if old_version >= 33 and new_version < 33:
+                raise ValueError("Запись старой схемы поверх схемы 33 запрещена")
+            if old_version < 33 and new_version == 33:
+                _backup_before_upgrade(path, old)
+            snapshot_text(path, old, "auto")
+            atomic_text(path.with_suffix(".json.bak"), old)
+            entries = _history(path)
+            if entries and entries[-1]['after'] != revision(old):
+                entries = []
+            migrated_only = old_version < 33 and new_version == 33 and validated_previous == state
+            if migrated_only:
+                if entries:
+                    entries[-1]['after'] = revision(payload)
+            else:
+                changed_log = state.get('combat_log', []) != previous.get('combat_log', [])
+                label = state['combat_log'][0] if changed_log and state.get('combat_log') else 'Редактирование'
+                entries.append(dict(before=old, after=revision(payload), label=label[:200]))
+            history = history_path(path)
+            previous_history = _save_text(history) if history.exists() else None
+            atomic_text(history, json.dumps(entries[-30:], ensure_ascii=False))
+        try:
+            atomic_text(path, payload)
+        except OSError:
+            if old:
+                if previous_history is None:
+                    history.unlink(missing_ok=True)
+                else:
+                    atomic_text(history, previous_history)
+            raise
     return revision(payload)
 
 
@@ -79,7 +142,7 @@ def snapshot_text(path,text,label='manual'):
 def create_snapshot(path,label='manual'):
     path=Path(path)
     with locked(path):
-        return snapshot_text(path,path.read_text(encoding='utf-8'),label)
+        return snapshot_text(path,_save_text(path),label)
 
 
 def list_snapshots(path):
@@ -105,19 +168,68 @@ def _history(path):
 
 def undo_entries(path):
     with locked(path):
-        current=Path(path).read_text(encoding='utf-8') if Path(path).exists() else ''
+        current=_save_text(Path(path)) if Path(path).exists() else ''
         entries=_history(path)
         return entries if entries and entries[-1]['after']==revision(current) else []
 
 def undo_state(path,expected_revision,validator):
     path=Path(path)
     with locked(path):
-        old=path.read_text(encoding='utf-8')
+        old=_save_text(path)
         if revision(old)!=expected_revision:raise StaleState('Игра изменилась; обнови экран перед отменой')
         entries=_history(path)
         if not entries or entries[-1]['after']!=expected_revision:raise ValueError('Нет доступного действия для отмены')
-        entry=entries.pop();restored=json.loads(entry['before']);validator(restored)
-        snapshot_text(path,old,'before-restore')
-        atomic_text(path,entry['before'])
-        atomic_text(history_path(path),json.dumps(entries,ensure_ascii=False))
-        return restored,revision(entry['before'])
+        entry = entries.pop()
+        payload = entry['before']
+        restored = json.loads(payload)
+        if json.loads(old).get("schema_version") == 33 and restored.get("schema_version") != 33:
+            from kalista_engine import migrate_save
+
+            restored = migrate_save(restored)
+            raw_revision = revision(payload)
+            payload = json.dumps(restored, ensure_ascii=False, indent=2, allow_nan=False)
+            if entries and entries[-1]['after'] == raw_revision:
+                entries[-1]['after'] = revision(payload)
+        else:
+            validator(restored)
+        snapshot_text(path, old, 'before-restore')
+        atomic_text(path, payload)
+        atomic_text(history_path(path), json.dumps(entries, ensure_ascii=False))
+        return restored, revision(payload)
+
+
+def restore_backup(path, expected_revision, validator):
+    """Load the rotating backup through the same versioned path as snapshots."""
+    backup = Path(path).with_suffix(".json.bak")
+    if backup.is_symlink():
+        raise ValueError("Резервная копия является символической ссылкой")
+    candidate = validator(json.loads(_save_text(backup)))
+    write_state(path, candidate, expected_revision, validator)
+    return candidate
+
+
+def restore_migration_backup(path, expected_revision):
+    """Restore the original bytes offline; the next application load upgrades them."""
+    from kalista_characters import _validate_kalista_state
+    from kalista_engine import migrate
+
+    path = Path(path)
+    backup = migration_backup_path(path)
+    with locked(path):
+        old = _save_text(path)
+        if revision(old) != expected_revision:
+            raise StaleState("Игра изменилась; восстановление отменено")
+        if backup.is_symlink():
+            raise ValueError("Резервная копия миграции является символической ссылкой")
+        payload = _save_text(backup)
+        source = json.loads(payload)
+        version = source.get("schema_version", 5) if isinstance(source, dict) else None
+        if type(version) is not int or not 5 <= version < 33:
+            raise ValueError("Резервная копия не содержит исходную схему")
+        if version == 32:
+            _validate_kalista_state(source)
+        else:
+            migrate(source)
+        snapshot_text(path, old, "before-restore")
+        atomic_text(path, payload)
+        return revision(payload)

@@ -9,7 +9,7 @@ from streamlit.testing.v1 import AppTest
 with TemporaryDirectory() as folder:
     root=Path(folder);source=root/'kalista_app.py';source.write_text(Path(__file__).with_name('kalista_app.py').read_text());save=root/'kalista_save.json'
     d=e.migrate(deepcopy(e.DEFAULT));d['ally']=e.imported_friend();e.recalc(d);d=e.migrate(d)
-    save.write_text(json.dumps(d,ensure_ascii=False))
+    d=e.migrate_save(d);save.write_text(json.dumps(d,ensure_ascii=False))
     app=AppTest.from_file(str(source),default_timeout=30);app.secrets['access']={'gm_password':'g','player_password':'p'};app.session_state['_role']='gm';app.run()
     app.radio(key='page').set_value('Ведущий').run();app.radio(key='gm_section').set_value('Карты').run();assert not app.exception
     assert next(x for x in app.selectbox if x.label=='Карта') and not any(x.key=='map_library_choice' for x in app.selectbox)
@@ -37,7 +37,7 @@ from kalista_obstacles import walls
 with TemporaryDirectory() as folder:
     root=Path(folder);source=root/'kalista_app.py';source.write_text(Path(__file__).with_name('kalista_app.py').read_text());save=root/'kalista_save.json'
     item=next(x for x in catalog() if (ROOT/x['file']).exists())
-    d=e.migrate(deepcopy(e.DEFAULT));d['battle_maps']['calibrations'][item['id']]=calibration([0,0],[100,0],5,item['width'],item['height']);assign_map(d,item['id']);d=e.migrate(d);save.write_text(json.dumps(d,ensure_ascii=False))
+    d=e.migrate(deepcopy(e.DEFAULT));d['battle_maps']['calibrations'][item['id']]=calibration([0,0],[100,0],5,item['width'],item['height']);assign_map(d,item['id']);d=e.migrate(d);d=e.migrate_save(d);save.write_text(json.dumps(d,ensure_ascii=False))
     app=AppTest.from_file(str(source),default_timeout=30);app.secrets['access']={'gm_password':'g','player_password':'p'};app.session_state['_role']='gm';app.session_state['_edit_mode']=True;app.run();app.radio(key='page').set_value('Ведущий').run();app.radio(key='gm_section').set_value('Карты').run()
     assert not app.exception
     app.text_input(key='hub_search').set_value(item['name']).run()

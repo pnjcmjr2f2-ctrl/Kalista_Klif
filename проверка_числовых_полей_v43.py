@@ -10,7 +10,7 @@ with TemporaryDirectory() as folder:
     root=Path(folder);source=root/'kalista_app.py';source.write_text(Path(__file__).with_name('kalista_app.py').read_text());save=root/'kalista_save.json'
     d=e.migrate(deepcopy(e.DEFAULT));d['ally']=e.imported_friend();e.recalc(d);d=e.migrate(d)
     assert isinstance(d['ally']['sheet_profile']['attack'],float)
-    save.write_text(json.dumps(d,ensure_ascii=False))
+    d=e.migrate_save(d);save.write_text(json.dumps(d,ensure_ascii=False))
     app=AppTest.from_file(str(source),default_timeout=30);app.secrets['access']={'gm_password':'g','player_password':'p'};app.session_state['_role']='gm';app.session_state['_edit_mode']=True;app.run()
     for page in ('Отряд','Характеристики','Бой'):
         app.radio(key='page').set_value(page).run();assert not app.exception,(page,app.exception)

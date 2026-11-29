@@ -6,7 +6,9 @@ sys.path.insert(0,str(Path(__file__).resolve().parent))
 from streamlit.testing.v1 import AppTest
 import kalista_engine as e
 ROOT=Path(__file__).resolve().parent
-original=json.loads((ROOT/'kalista_save.json').read_text())
+original=e.migrate(deepcopy(e.DEFAULT))
+original['ally']=e.imported_friend()
+e.recalc(original)
 pages={'gm':('page',['Обзор','Отряд','Бой','Экипировка','Инвентарь','Характеристики','Заклинания','Квесты','Ведущий','Кубики','Биография']),'player':('player_section',['Обзор','Бой','Снаряжение','Инвентарь','Характеристики','Заклинания и способности','Квесты','Заметки','Биография','Кубики','Сцена'])}
 checks=0
 with TemporaryDirectory() as tmp:
@@ -16,6 +18,7 @@ with TemporaryDirectory() as tmp:
   if d['combat_active']:e.end_combat(d);d=e.migrate(d)
   if combat:
    d['enemies']=[dict(id=998,name='Проверочный враг',level=21,hp=10000,hp_max=10000,armor=150,resists={el:10 for el in e.ELEMENTS},initiative=1,effects=[],attack_damage=100,attack_type='Физический')];d['next_enemy_id']=999;d=e.migrate(d);e.start_combat(d);d=e.migrate(d)
+  d=e.migrate_save(d)
   for role,(selector,sections) in pages.items():
    for editing in (False,True):
     save.write_text(json.dumps(d,ensure_ascii=False))
@@ -27,4 +30,4 @@ with TemporaryDirectory() as tmp:
      checks+=1
     actual=json.loads(save.read_text());assert actual==d,(role,editing,combat,'Viewing changed persistent save')
     print('PASS',role,'edit' if editing else 'view','battle' if combat else 'peace',flush=True)
-print('Passed',checks,'screens; actual saved gear; both roles/modes, peace and combat, no persistent writes or raw data.')
+print('Passed',checks,'screens; fixture gear; both roles/modes, peace and combat, no persistent writes or raw data.')

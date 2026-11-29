@@ -9,7 +9,7 @@ from unittest.mock import patch
 from streamlit.testing.v1 import AppTest
 
 from kalista_campaigns import CampaignSelection, create_campaign
-from kalista_characters import REGISTRY_FIELD, get_mutable_character
+from kalista_characters import REGISTRY_FIELD, demote_kalista, get_mutable_character
 from kalista_engine import DEFAULT, actor_target, actor_token, imported_friend, migrate, start_combat
 from kalista_storage import create_snapshot, read_state, write_state
 
@@ -118,16 +118,22 @@ class CharacterReplacementTests(TestCase):
         self.assertEqual(self.path.read_bytes(), before)
         self.assertEqual(self.ally(app.session_state["data"])["name"], "До импорта")
 
-        legacy = deepcopy(current)
-        legacy["schema_version"] = 31
-        del legacy[REGISTRY_FIELD]
+        legacy = demote_kalista(current)
         legacy["ally"]["name"] = "Из старого файла"
         self.upload(app, legacy)
         loaded = app.session_state["data"]
         imported = self.ally(loaded)
         self.assertEqual(imported["name"], "Из старого файла")
         self.assertEqual(loaded[REGISTRY_FIELD], registry)
-        self.assertEqual(loaded["schema_version"], 32)
+        self.assertEqual(loaded["schema_version"], 33)
+
+        native = deepcopy(loaded)
+        native["ally"]["name"] = "Из файла схемы 33"
+        app.toggle(key="_edit_mode").set_value(True)
+        self.run_app(app)
+        self.upload(app, native)
+        self.assertEqual(self.ally(app.session_state["data"])["name"], "Из файла схемы 33")
+        self.assertEqual(read_state(self.path)[0]["character_registry"], registry)
 
         app.toggle(key="_edit_mode").set_value(True)
         app.radio(key="page").set_value("Ведущий")

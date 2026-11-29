@@ -102,7 +102,7 @@ class CharacterRewardTests(TestCase):
                                 for gear in ally["equipment"]))
             self.assertTrue(any(entry["id"] == potion["id"] and entry["qty"] == 2
                                 for entry in ally["inventory"]))
-            self.assertEqual(reopened["inventory"], pre_assignment["inventory"])
+            self.assertEqual(participant(reopened, "player")["inventory"], participant(pre_assignment, "player")["inventory"])
             self.assertEqual(second.read_bytes(), other_before)
             restored, _ = undo_state(first, assigned_revision, migrate)
             self.assertEqual(restored, pre_assignment)
