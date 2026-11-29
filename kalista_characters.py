@@ -156,6 +156,10 @@ def initialize_character_registry(data: dict, *, required: bool = False) -> None
 
 def list_characters(data: dict) -> tuple[CharacterInfo, ...]:
     """Return character metadata with names read from current participant records."""
+    if "controllers" in data:
+        return tuple(CharacterInfo(key, data["characters"][key]["name"],
+                                   character_controller(data, key)["role"], token, None)
+                     for token, key in character_bindings(data).items())
     return tuple(
         CharacterInfo(
             character_id=entry["character_id"],
@@ -227,7 +231,7 @@ def _validate_campaign_id(campaign_id: str | None) -> None:
 
 def get_mutable_character(data: dict, character_id: str, *,
                           state_campaign_id: str | None, active_campaign_id: str | None) -> dict:
-    """Return the live ally from a state whose campaign is still active.
+    """Return the live registered character from the active campaign.
 
     The caller supplies the campaign ID captured when it loaded the state, and
     the current active ID. Neither is stored in the game payload. None denotes
@@ -238,6 +242,13 @@ def get_mutable_character(data: dict, character_id: str, *,
     _validate_campaign_id(active_campaign_id)
     if state_campaign_id != active_campaign_id:
         raise ValueError("Состояние персонажа принадлежит другой кампании")
+    if data.get("schema_version", 5) >= 34:
+        from kalista_engine import participant
+
+        for token, key in character_bindings(data).items():
+            if key == character_id:
+                return participant(data, token)
+        raise ValueError("Персонаж не зарегистрирован")
     return _resolve_ally(data, character_id)
 
 
@@ -377,3 +388,109 @@ def demote_companion(state: dict) -> dict:
         if entry["character_id"] == COMPANION_ID:
             entry["legacy_slot"] = ["ally"]
     return result
+
+
+def character_bindings(data):
+    """Return token-to-ID bindings, adapting saves without explicit assignments."""
+    if "battle" in data or "controllers" in data:
+        battle = data.get("battle")
+        bindings = battle.get("character_tokens") if isinstance(battle, dict) else None
+        if not isinstance(bindings, dict) or not isinstance(data.get("controllers"), dict):
+            raise ValueError("Повреждены назначения персонажей")
+        return bindings
+    return {entry["combat_token"]: entry["character_id"]
+            for entry in _character_entries(data) if entry["character_id"] in _LEGACY_CHARACTERS}
+
+
+def equipment_owner(data, token):
+    """Keep old item owners compatible and bind new ones to the stable character ID."""
+    if token in ("player", "ally"):
+        return token
+    character_id = character_bindings(data).get(token)
+    if character_id is None:
+        raise ValueError("Предмет можно привязать только к зарегистрированному персонажу")
+    return f"character:{character_id}"
+
+
+def _controller(role, controller_id):
+    if role not in ("gm", "player") or not isinstance(controller_id, str) or not controller_id.strip():
+        raise ValueError("Неверный контроллер")
+    return {"role": role, "id": controller_id}
+
+
+def character_controller(data, character_id):
+    if "controllers" in data:
+        try:
+            return dict(data["controllers"][character_id])
+        except KeyError as exc:
+            raise ValueError("Персонаж не зарегистрирован") from exc
+    for entry in _character_entries(data):
+        if entry["character_id"] == character_id:
+            role = entry["controller_role"]
+            return _controller(role, role)
+    raise ValueError("Персонаж не зарегистрирован")
+
+
+def validate_character_bindings(data):
+    roster = data["characters"]
+    bindings = character_bindings(data)
+    if any(not isinstance(value, str) for value in bindings.values()):
+        raise ValueError("Неверная ссылка на персонажа")
+    if (set(bindings.values()) != roster.keys() or len(bindings) != len(roster)
+            or any(bindings.get(token) != key for key, (_, token, _) in _LEGACY_CHARACTERS.items())):
+        raise ValueError("Привязки боевых токенов не совпадают с реестром")
+    for token in bindings.keys() - {"player", "ally"}:
+        if not isinstance(token, str) or not token.startswith("character:") or not token.removeprefix("character:").strip() or "|" in token:
+            raise ValueError("Неверный боевой токен персонажа")
+    if "controllers" in data:
+        if data["controllers"].keys() != roster.keys():
+            raise ValueError("Контроллеры не совпадают с реестром")
+        for assignment in data["controllers"].values():
+            if not isinstance(assignment, dict) or assignment.keys() != {"role", "id"}:
+                raise ValueError("Неверное назначение контроллера")
+            _controller(assignment["role"], assignment["id"])
+
+
+def _assignments(data):
+    if data.get("schema_version") != 34:
+        raise ValueError("Для назначения персонажей требуется схема 34")
+    validate_character_bindings(data)
+    if "controllers" not in data:
+        bindings = character_bindings(data)
+        data["controllers"] = {key: character_controller(data, key) for key in bindings.values()}
+        data["battle"] = {"character_tokens": bindings}
+
+
+def assign_controller(data, character_id, role, controller_id=None):
+    assignment = _controller(role, role if controller_id is None else controller_id)
+    if character_id not in data.get("characters", {}):
+        raise ValueError("Персонаж не зарегистрирован")
+    _assignments(data)
+    data["controllers"][character_id] = assignment
+
+
+def register_character(data, character_id, character, *, combat_token, controller_role, controller_id=None):
+    """Register an independent sheet outside combat and validate before publishing."""
+    from kalista_engine import validate_current_save
+    from kalista_map import ensure_positions
+
+    if data.get("combat_active"):
+        raise ValueError("Регистрация во время боя недоступна")
+    if (not isinstance(character_id, str) or not character_id.strip()
+            or character_id in data.get("characters", {})):
+        raise ValueError("Недопустимый или повторяющийся ID персонажа")
+    if (not isinstance(combat_token, str) or not combat_token.startswith("character:")
+            or combat_token in character_bindings(data)):
+        raise ValueError("Недопустимый или повторяющийся боевой токен")
+    if not isinstance(character, dict) or not character.get("sheet_profile"):
+        raise ValueError("Требуется заполненный лист персонажа")
+    candidate = deepcopy(data)
+    _assignments(candidate)
+    candidate["characters"][character_id] = deepcopy(character)
+    candidate["battle"]["character_tokens"][combat_token] = character_id
+    candidate["controllers"][character_id] = _controller(
+        controller_role, controller_role if controller_id is None else controller_id,
+    )
+    ensure_positions(candidate)
+    validate_current_save(candidate)
+    data.update(candidate)

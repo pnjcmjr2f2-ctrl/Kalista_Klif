@@ -7,7 +7,7 @@ ALLY_FIELDS=('Сила','Выносливость','Ловкость','Мудр�
 
 def ensure_growth(item,owner,level,root=False):
     if item.get('rarity')!='Легендарный' or not item.get('name'):return
-    if owner not in ('player','ally') or not isinstance(level,int) or isinstance(level,bool) or not 1<=level<=1650:raise ValueError('Неверная привязка легендарного предмета')
+    if (owner not in ('player','ally') and not (isinstance(owner,str) and owner.startswith('character:'))) or not isinstance(level,int) or isinstance(level,bool) or not 1<=level<=1650:raise ValueError('Неверная привязка легендарного предмета')
     values=item if root else item['bonuses'];fields=ROOT_FIELDS if root else ALLY_FIELDS
     basis={k:values.get(k,0) for k in fields}
     if any(isinstance(v,bool) or not isinstance(v,(int,float)) or not math.isfinite(v) for v in basis.values()):raise ValueError('Неверный бонус легендарного предмета')

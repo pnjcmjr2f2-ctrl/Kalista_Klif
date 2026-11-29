@@ -76,29 +76,31 @@ def _prepare_gear(item, owner, level, *, root=False):
 
 
 def assign_loot(data,loot_id,recipient,changes=None):
+    from kalista_characters import character_bindings, equipment_owner
     from kalista_engine import DEFAULT, participant, validate_item_use, validate_tree
     from kalista_player_model import ensure_player_sheet
     candidate=deepcopy(data)
     record=next((r for b in candidate.get('loot_batches',[]) for r in b['items'] if r['id']==loot_id),None)
     if not record or record['recipient'] or record['discarded']:raise ValueError('Добыча уже выдана или больше недоступна')
-    if recipient not in ('player','ally','discard'):raise ValueError('Неверный получатель')
+    if recipient != 'discard' and recipient not in character_bindings(candidate):raise ValueError('Неверный получатель')
     if recipient=='discard':record['discarded']=True
     else:
         item=deepcopy(changes or record['item']);validate_rarity(item)
         if not isinstance(item['qty'],int) or isinstance(item['qty'],bool) or not 1<=item['qty']<=100 or not item['name'].strip():raise ValueError('Укажи название и положительное количество')
         item['name']=item['name'].strip();gear=item.get('gear')
         character = participant(candidate, recipient)
-        if recipient == 'ally':
+        item_owner = equipment_owner(candidate, recipient)
+        if recipient != 'player':
             profile = character.get('sheet_profile')
             if not profile:
-                raise ValueError('Лист Шеогарата не загружен')
+                raise ValueError('Лист персонажа не загружен')
         if gear:
             for index in range(item['qty']):
                 piece = dict(id=record['id']+':'+str(index), name=item['name'], slot=gear['slot'],
                              description=item['desc'], rarity=item['rarity'])
-                if recipient == 'ally':
+                if recipient != 'player':
                     piece.update(bonuses=deepcopy(gear['ally_bonuses']), equipped=False)
-                    _prepare_gear(piece, recipient, profile['level'])
+                    _prepare_gear(piece, item_owner, profile['level'])
                     profile['equipment'].append(piece)
                 else:
                     piece.update(deepcopy(gear['root_bonuses']))
@@ -106,15 +108,15 @@ def assign_loot(data,loot_id,recipient,changes=None):
                     character.setdefault('equipment_reserve', []).append(piece)
         else:
             copy = {k: deepcopy(item[k]) for k in ('name', 'type', 'qty', 'desc', 'rarity', 'use')}
-            if recipient == 'ally':
+            if recipient != 'player':
                 copy['id'] = record['id']
                 profile['inventory'].append(copy)
             else:
                 validate_tree(copy, DEFAULT['inventory'][0], 'предмет')
                 validate_item_use(copy['use'])
                 character['inventory'].append(copy)
-        if recipient == 'ally':
-            ensure_player_sheet(character)
+        if recipient != 'player':
+            ensure_player_sheet(character, owner=item_owner)
         record['item']=item;record['recipient']=recipient
     data.clear()
     data.update(candidate)

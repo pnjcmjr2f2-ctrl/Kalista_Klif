@@ -5,16 +5,16 @@ from kalista_loot import settings,roll_battle_loot
 from kalista_progression import advance_levels,MAX_LEVEL
 
 def begin_rewards(data):
-    from kalista_engine import participant
+    from kalista_characters import character_bindings
+    from kalista_engine import hp_fields, participant
 
     if data.get('combat_active'):raise ValueError('Бой уже начат')
-    party=[]
-    caster = participant(data, 'player')
-    if caster['hp_current'] > 0 and 'player' not in data.get('turn_excluded', []):
-        party.append(dict(token='player', name=caster['name'], level=caster['level']))
-    ally = participant(data, 'ally')
-    p = ally.get('sheet_profile')
-    if p and ally['hp']>0 and 'ally' not in data.get('turn_excluded',[]):party.append(dict(token='ally',name=ally['name'],level=p['level']))
+    party = []
+    for token in character_bindings(data):
+        target = participant(data, token)
+        profile = target if token == "player" else target.get("sheet_profile")
+        if profile and target[hp_fields(target)[0]] > 0 and token not in data.get("turn_excluded", []):
+            party.append(dict(token=token, name=target["name"], level=profile["level"]))
     data['battle_rewards']=dict(id=uuid4().hex,party=party,eligible=[],settled=False,loot_settings=settings(data))
     for enemy in data['enemies']:register_enemy(data,enemy)
 
@@ -35,6 +35,7 @@ def xp_share(enemy,hero_level,party_size):
     return floor(base*(.25 if high else 1)/max(1,party_size)),('слишком сильный враг: ограничение уровня и ×25%' if high else 'обычная награда')
 
 def settle_rewards(data):
+    from kalista_characters import equipment_owner
     from kalista_engine import participant, recalc_kalista
     from kalista_skills import initialize
     from kalista_player_model import recalc_player
@@ -57,7 +58,7 @@ def settle_rewards(data):
             recalc_kalista(target)
             initialize(data)
         else:
-            recalc_player(target)
+            recalc_player(target, owner=equipment_owner(data, token))
         summary['heroes'].append(dict(token=token,name=member['name'],xp=amount,level_before=before,level_after=character['level'],free_points=gained*4,details=details))
     roll_battle_loot(data,state,fallen)
     state['settled']=True;data['last_battle_reward']=summary

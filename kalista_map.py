@@ -18,6 +18,12 @@ def ensure_positions(data):
         if token not in positions:
             if token=='player':positions[token]=[0.,0.]
             elif token=='ally':positions[token]=[0.,5.]
+            elif token.startswith('character:'):
+                occupied = set(map(tuple, positions.values()))
+                x, y = positions.get('player', [0., 0.])
+                while (x, y) in occupied:
+                    x -= 5.
+                positions[token] = [x, y]
             else:
                 index=sum(t.startswith('enemy:') for t in positions)
                 anchor=positions.get('player',[0.,0.])

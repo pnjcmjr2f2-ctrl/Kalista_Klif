@@ -565,7 +565,7 @@ def migrate_save(saved):
 def validate_current_save(data):
     """Validate either roster layout without migrating, defaulting or recalculating."""
     from kalista_character_fields import KALISTA_ROOT_FIELDS
-    from kalista_characters import COMPANION_ID, HERO_ID, list_characters
+    from kalista_characters import COMPANION_ID, HERO_ID, character_bindings, list_characters, validate_character_bindings
     from kalista_player_model import validate_player_sheet
     from kalista_rarity import validate_rarity
     from kalista_skills import spent
@@ -574,8 +574,11 @@ def validate_current_save(data):
     if type(version) is not int or version not in (33, CURRENT_SCHEMA_VERSION):
         raise ValueError("Ожидается сохранение схемы 33 или 34")
     roster_ids = {HERO_ID, COMPANION_ID} if version == 34 else {HERO_ID}
-    if not isinstance(data.get("characters"), dict) or data["characters"].keys() != roster_ids:
+    if (not isinstance(data.get("characters"), dict) or not roster_ids <= data["characters"].keys()
+            or version == 33 and data["characters"].keys() != roster_ids):
         raise ValueError(f"Неверное хранилище персонажей схемы {version}")
+    if version == 34:
+        validate_character_bindings(data)
     caster = participant(data, "player")
     list_characters(data)
     owned = KALISTA_ROOT_FIELDS["character"]
@@ -583,27 +586,28 @@ def validate_current_save(data):
     shared = {key: value for key, value in DEFAULT.items() if key not in owned}
     if version == 34:
         ally_template = shared.pop("ally")
-        ally = participant(data, "ally")
-        if not ally_template.keys() <= ally.keys():
-            raise ValueError("Неполные данные спутника")
-        validate_tree(ally, dict(ally_template, actions=[{}], skill_ranks={}), "Шеогарат")
-        if not ally["name"].strip():
-            raise ValueError("Нужно имя спутника")
-        profile = ally.get("sheet_profile")
-        if profile is not None and not isinstance(profile, dict):
-            raise ValueError("Повреждён лист спутника")
-        if profile:
-            validate_tree(profile, dict(level=0, currency={}, base_stats={}, stat_adjustments={},
-                                        formula_adjustments={}, resist_adjustments={}), "Лист спутника")
-        ally_ranks = ally.get("skill_ranks", {})
-        if any(type(rank) is not int or not 1 <= rank <= 10 for rank in ally_ranks.values()):
-            raise ValueError("Неверный ранг навыка спутника")
-        action_ids = set()
-        for action in ally.get("actions", []):
-            identifier = action.get("id")
-            if not isinstance(identifier, str) or not identifier or identifier in action_ids:
-                raise ValueError("Неверный или повторяющийся ID действия спутника")
-            action_ids.add(identifier)
+        for token in character_bindings(data).keys() - {"player"}:
+            ally = participant(data, token)
+            if not ally_template.keys() <= ally.keys():
+                raise ValueError("Неполные данные спутника")
+            validate_tree(ally, dict(ally_template, actions=[{}], skill_ranks={}), "Шеогарат")
+            if not ally["name"].strip():
+                raise ValueError("Нужно имя спутника")
+            profile = ally.get("sheet_profile")
+            if profile is not None and not isinstance(profile, dict):
+                raise ValueError("Повреждён лист спутника")
+            if profile:
+                validate_tree(profile, dict(level=0, currency={}, base_stats={}, stat_adjustments={},
+                                            formula_adjustments={}, resist_adjustments={}), "Лист спутника")
+            ally_ranks = ally.get("skill_ranks", {})
+            if any(type(rank) is not int or not 1 <= rank <= 10 for rank in ally_ranks.values()):
+                raise ValueError("Неверный ранг навыка спутника")
+            action_ids = set()
+            for action in ally.get("actions", []):
+                identifier = action.get("id")
+                if not isinstance(identifier, str) or not identifier or identifier in action_ids:
+                    raise ValueError("Неверный или повторяющийся ID действия спутника")
+                action_ids.add(identifier)
     if not personal.keys() <= caster.keys() or not shared.keys() <= data.keys():
         raise ValueError(f"Неполное сохранение схемы {version}")
     if caster.keys() & (KALISTA_ROOT_FIELDS["battle"] | KALISTA_ROOT_FIELDS["campaign"] | {"characters"}):
@@ -710,6 +714,14 @@ def hp_fields(target):
 
 
 def participant(data, token):
+    if isinstance(token, str) and token.startswith("character:"):
+        from kalista_characters import character_bindings
+
+        key = character_bindings(data).get(token)
+        target = data.get("characters", {}).get(key)
+        if not isinstance(target, dict):
+            raise ValueError("Боевой токен не связан с персонажем")
+        return target
     if token.startswith('npc:'):
         npc=npc_record(data,token.split(':',1)[1])
         if npc: return npc['combat']
@@ -727,7 +739,9 @@ def participant(data, token):
 
 
 def participants(data):
-    return [(token, participant(data, token)) for token in ("player", "ally")] + [
+    from kalista_characters import character_bindings
+
+    return [(token, participant(data, token)) for token in character_bindings(data)] + [
         (f"enemy:{enemy['id']}", enemy) for enemy in data["enemies"]]
 
 
@@ -1768,7 +1782,7 @@ def scene_player_text(data, scene_id):
 
 def combat_side(data, token):
     if token == 'player': return 'Героиня'
-    if token == 'ally': return 'Союзник'
+    if token == 'ally' or token.startswith('character:'): return 'Союзник'
     return participant(data, token).get('side', 'Враг')
 
 
@@ -1914,7 +1928,8 @@ def validate_action_state(data):
         target['action_limit']=2
         nonnegative_int(target['action_limit'], 'Лимит действий')
         if target.get('sheet_profile'):
-            target.setdefault('actions', friend_actions())
+            if token == 'ally':
+                target.setdefault('actions', friend_actions())
             target['attack_damage'] = round(target['sheet_profile']['attack'])
             # Old imported description repeated immutable identity fields.
             if target.get('description', '').endswith('Уровень 17'): target['description'] = ''

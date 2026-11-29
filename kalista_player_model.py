@@ -16,15 +16,15 @@ def number(value,label,minimum=None):
     if isinstance(value,bool) or not isinstance(value,(int,float)) or not math.isfinite(value) or (minimum is not None and value<minimum):
         raise ValueError('Неверное число: '+label)
 
-def gear_totals(profile):
+def gear_totals(profile, *, owner="ally"):
     totals={key:0 for key in BONUSES}
     for item in profile['equipment']:
-        ensure_growth(item,'ally',profile['level'])
+        ensure_growth(item,owner,profile['level'])
         if item['equipped']:
             for key,value in effective_item(item)['bonuses'].items(): totals[key]+=value
     return totals
 
-def ensure_player_sheet(ally):
+def ensure_player_sheet(ally, *, owner="ally"):
     p=ally.get('sheet_profile')
     if not p: return
     for item in p['equipment']:
@@ -39,7 +39,7 @@ def ensure_player_sheet(ally):
     p.setdefault('currency',{key:p.get('reference',{}).get('coins',{}).get(code,0) for key,code in (('gold','gp'),('silver','sp'),('copper','cp'))})
     p.setdefault('quests',[]);p.setdefault('biography','');p.setdefault('portrait_url','')
     p.setdefault('xp',0);p.setdefault('xp_known',False)
-    g=gear_totals(p)
+    g=gear_totals(p, owner=owner)
     p.setdefault('stat_adjustments',{key:p['stats'][key]-p['base_stats'][key]-g[key] for key in STATS})
     p.setdefault('formula_adjustments',dict(hp=ally['hp_max']-(p['level']*20+p['stats']['Выносливость']*10),
         armor=ally['armor']-(10+p['stats']['Выносливость']*5+g['Броня']),
@@ -104,8 +104,8 @@ def validate_player_sheet(ally):
     for key in ('hp','armor','attack','critical_damage','critical_chance'): number(p['formula_adjustments'].get(key),key)
     for key in ('Огонь','Земля','Вода','Воздух','Тьма','Свет'): number(p['resist_adjustments'].get(key),key)
 
-def recalc_player(ally):
-    p=ally['sheet_profile'];advance_levels(p);g=gear_totals(p);a=p['formula_adjustments']
+def recalc_player(ally, *, owner="ally"):
+    p=ally['sheet_profile'];advance_levels(p);g=gear_totals(p, owner=owner);a=p['formula_adjustments']
     p['stats']={key:max(0,p['base_stats'][key]+g[key]+p['stat_adjustments'][key]) for key in STATS}
     ally['spell_power']=max(0,(p['stats']['Интеллект']/5+g['Сила заклинаний'])/100)
     ally['hp_max']=max(1,round(p['level']*20+p['stats']['Выносливость']*10+a['hp']))

@@ -25,7 +25,7 @@ from kalista_campaigns import (
     DESCRIPTION_LIMIT, NAME_LIMIT, CampaignChanged, CampaignInfo, CampaignSelection,
     campaign_catalog, create_named_campaign,
 )
-from kalista_characters import campaign_companion
+from kalista_characters import COMPANION_ID, campaign_companion, character_bindings, character_controller
 from kalista_storage import (
     StaleState, create_snapshot, list_snapshots, load_current_state,
     restore_snapshot, undo_entries, write_state,
@@ -918,7 +918,7 @@ def render_movement(data,source_token,target_token,player_mode=False):
 
 def render_ability_palette(data,source,player_mode=False):
     actor=participant(data,source)
-    abilities=actor['spells'] if source=='player' else [a for a in actor.get('actions',[]) if a.get('rule') not in ('move_close','move_far','move_point')]
+    abilities=actor['spells'] if source=='player' and not player_mode else [a for a in actor.get('actions',[]) if a.get('rule') not in ('move_close','move_far','move_point')]
     if not abilities:return None
     key='battle_spell' if source=='player' else 'action_choice_'+source
     available={a['id']:a for a in abilities}
@@ -983,7 +983,7 @@ def render_battle_workstation(data,source,target_key,player_mode=False):
                     st.session_state['_board_area_context']=(source,ability['id'],data.get('map_revision',0),data.get('turn_serial',0))
                     st.session_state['_board_area']=destination
                 st.caption('Укажи направление конуса от атакующего.' if area and ability.get('area_shape')=='cone' else 'Выбери фигурку цели.' if mode=='Атака' and not area and not setup else 'Коснись центра области — оранжевая обводка показывает цели.' if area else 'Потяни фигурку или коснись точки назначения. Затем подтверди справа или под картой.')
-            else:destination=data['positions'][source];st.info('Для поля в метрах включи актуальную карту.')
+            else:destination=data['positions'].get(source,[0.,0.]);st.info('Для поля в метрах включи актуальную карту.')
         with panel:
             with st.expander('Выбрать цель из списка'):
                 target=remembered_select('Цель действия',tokens,target_key,default=target,format_func=lambda t:participant_label(data,t))
@@ -1013,13 +1013,13 @@ def render_battle_workstation(data,source,target_key,player_mode=False):
                         try:
                             if setup:
                                 data['positions'][selected]=destination;data['map_revision']=data.get('map_revision',0)+1;invalidate_player_requests(data,'Расстановка изменилась; предложи действие заново');persist_and_rerun('Расстановка на карте')
-                            elif player_mode:submit_player_action(data,action['id'],[source],False,destination=destination);st.success('Перемещение выполнено')
+                            elif player_mode:submit_player_action(data,action['id'],[source],False,destination=destination,token=source);st.success('Перемещение выполнено')
                             else:
                                 for message in perform_action(data,source,action['id'],[source],destination=destination):log(message)
                                 persist_and_rerun('Перемещение на карте')
                         except (ValueError,OSError) as exc:st.error(str(exc))
                 elif ability:
-                    if source=='player':render_selected_spell(data,target,selected_id=ability['id'])
+                    if source=='player' and not player_mode:render_selected_spell(data,target,selected_id=ability['id'])
                     else:render_action_panel(data,source,target,player_mode,selected_id=ability['id'])
     st.session_state.pop('_board_area_context',None)
     return target
@@ -1375,7 +1375,7 @@ def render_action_panel(data, source_token, victim_token, player_mode=False, sel
     if st.button('Применить действие',key=f'perform_{source_token}_{aid}',type='primary',disabled=unavailable,use_container_width=True):
         try:
             if player_mode:
-                submit_player_action(data,aid,victims,critical,area_center=area_center)
+                submit_player_action(data,aid,victims,critical,area_center=area_center,token=source_token)
                 st.success('Действие применено')
             else:
                 for message in perform_action(data,source_token,aid,victims,critical,reaction,manual_amount,area_center=area_center): log(message)
@@ -1487,11 +1487,11 @@ def require_access():
     st.stop()
 
 
-def submit_player_action(data, aid, victims, critical=False, destination=None, area_center=None):
+def submit_player_action(data, aid, victims, critical=False, destination=None, area_center=None, *, token="ally"):
     from kalista_direct import apply_player_action
     campaign_id = st.session_state['_active_campaign'].campaign_id
     latest,revision,messages=campaign_write(
-        apply_player_action, data, aid, victims, destination, area_center, campaign_id=campaign_id,
+        apply_player_action, data, aid, victims, destination, area_center, campaign_id=campaign_id, token=token,
     )
     st.session_state['data']=latest
     st.session_state['_committed_data']=deepcopy(latest)
@@ -1547,8 +1547,9 @@ def render_loot(data):
             with st.expander(rarity_label(original)+' · '+original['name']+f" ×{original['qty']}",expanded=index==0):
                 st.caption('Источник: '+record['enemy'])
                 item=deepcopy(original)
-                recipients=['player']+(['ally'] if participant(data, 'ally').get('sheet_profile') else [])
-                recipient=st.selectbox('Получатель',recipients,format_func=lambda t:caster['name'] if t=='player' else participant(data, 'ally')['name'],key=prefix+'_recipient')
+                recipients = [token for token in character_bindings(data)
+                              if token == 'player' or participant(data, token).get('sheet_profile')]
+                recipient=st.selectbox('Получатель',recipients,format_func=lambda t:participant(data, t)['name'],key=prefix+'_recipient')
                 if editing():
                     with st.expander('Изменить свойства перед выдачей'):
                         item['name']=st.text_input('Название предмета',item['name'],key=prefix+'_name')
@@ -1567,7 +1568,7 @@ def render_loot(data):
                     displayed=dict(name=item['name'],rarity=item['rarity'],description='',bonuses=item['gear']['ally_bonuses'])
                     show_gear(displayed)
                     if item['rarity']=='Легендарный':
-                        level=caster['level'] if recipient=='player' else participant(data, 'ally')['sheet_profile']['level']
+                        level=caster['level'] if recipient=='player' else participant(data, recipient)['sheet_profile']['level']
                         st.caption(f'При выдаче привяжется к выбранному владельцу на уровне {level}; рост +2% исходных бонусов за уровень.')
                     show_comparison(data,item,recipient,loot=True)
                 elif item.get('use'):
@@ -1584,7 +1585,7 @@ def render_loot(data):
         if completed:
             with st.expander('История выдачи добычи'):
                 for record in reversed(completed):
-                    name=caster['name'] if record['recipient']=='player' else participant(data, 'ally')['name']
+                    name=participant(data, record['recipient'])['name'] if record['recipient'] else ''
                     status='Не выдано' if record['discarded'] else 'Выдано: '+name
                     st.write(record['item']['name']+' · '+status)
         if not pending:st.caption('Вся добыча распределена')
@@ -1792,24 +1793,34 @@ def render_player():
     if section=='Обзор':render_combatant_card(data,'ally','Твой персонаж',active=True)
     elif section!='Бой':st.caption(section+' · HP '+str(ally['hp'])+'/'+str(ally['hp_max']))
     if section=='Бой':
+        controlled = [token for token, key in character_bindings(data).items()
+                      if character_controller(data, key) == {"role": "player", "id": "player"}]
+        if not controlled:
+            st.info('Нет персонажей, назначенных этому контроллеру.')
+            return
+        token = controlled[0] if len(controlled) == 1 else st.selectbox(
+            'Кто действует', controlled, format_func=lambda value: participant(data, value)['name'],
+            key='player_controlled_token',
+        )
+        combatant = participant(data, token)
         actor=get_current_actor(data) if data['combat_active'] else None
-        used=sum(x['source']=='ally' and x.get('counts',True) for x in data.get('turn_actions',[]))
+        used=sum(x['source']==token and x.get('counts',True) for x in data.get('turn_actions',[]))
         with st.container(key='player_battle_hud'):
-            st.caption(('Раунд '+str(data['round'])+' · ход: '+actor['name'] if actor else 'Бой не начат')+f" · Действия {max(0,2-used)}/2 · Перемещение "+('использовано' if ally.get('movement_used') else 'доступно'))
+            st.caption(('Раунд '+str(data['round'])+' · ход: '+actor['name'] if actor else 'Бой не начат')+f" · Действия {max(0,2-used)}/2 · Перемещение "+('использовано' if combatant.get('movement_used') else 'доступно'))
         if data['combat_active']:
-            own=bool(actor and actor_token(actor)=='ally')
+            own=bool(actor and actor_token(actor)==token)
             if st.button('Конец моего хода',key='player_end_turn',disabled=not own,use_container_width=True):
                 try:
                     from kalista_direct import finish_player_turn
-                    latest,newrev=campaign_write(finish_player_turn, data, campaign_id=campaign_id)
+                    latest,newrev=campaign_write(finish_player_turn, data, campaign_id=campaign_id, token=token)
                     st.session_state['data']=latest;st.session_state['_committed_data']=deepcopy(latest);st.session_state['_save_revision']=newrev;st.rerun()
                 except (ValueError,OSError) as exc:st.error(str(exc))
         if not data['combat_active'] and data.get('last_battle_reward'):
-            hero=next((x for x in data['last_battle_reward']['heroes'] if x['token']=='ally'),None)
+            hero=next((x for x in data['last_battle_reward']['heroes'] if x['token']==token),None)
             if hero:st.caption(f"Награда за бой: +{hero['xp']} XP · уровень {hero['level_after']}"+(f" · +{hero['free_points']} свободных очков" if hero['free_points'] else ''))
-        target=render_battle_workstation(data,'ally','player_battle_target',player_mode=True)
+        target=render_battle_workstation(data,token,'player_battle_target',player_mode=True)
         with st.expander('Подробнее об участнике и цели'):
-            render_combatant_card(data,'ally','Твой персонаж',active=True)
+            render_combatant_card(data,token,'Твой персонаж',active=True)
             render_combatant_card(data,target,'Цель')
         render_recent_results(data)
     elif section=='Сцена':
@@ -1817,8 +1828,12 @@ def render_player():
         render_scene_map(data)
         if public['scene']: st.markdown(public['scene'])
         else: st.caption('Ведущий ещё не начал сцену')
-    else:render_campaign_sheet(section, data)
-    if section=='Бой' and profile and profile['abilities']:
+    elif character_controller(data, COMPANION_ID) == {"role": "player", "id": "player"}:
+        render_campaign_sheet(section, data)
+    else:
+        st.info('Лист назначен другому контроллеру.')
+    if section=='Бой' and (combatant.get('sheet_profile') or {}).get('abilities'):
+        profile = combatant['sheet_profile']
         with st.expander('Правила способностей'):st.write(readable_rules(profile['abilities']))
     if section=='Бой':st.caption('Действия применяются сразу. Попадание в область проверяется по центру фигурки.')
     elif section not in ('Сцена','Кубики'):st.caption('Изменения листа сохраняются кнопками в формах.')
