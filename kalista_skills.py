@@ -48,7 +48,7 @@ def initialize(data, *, campaign_id=None):
     from kalista_engine import participant
 
     # The engine initializes skills while migrating saves that predate the registry.
-    ally = hero(data, 'ally', campaign_id=campaign_id) if REGISTRY_FIELD in data else data['ally']
+    ally = hero(data, 'ally', campaign_id=campaign_id) if REGISTRY_FIELD in data else participant(data, 'ally')
     caster = participant(data, 'player')
     sync_actor(caster, _entries('player', caster))
     sync_actor(ally, _entries('ally', ally))

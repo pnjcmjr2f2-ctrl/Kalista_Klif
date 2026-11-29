@@ -644,7 +644,9 @@ def render_party(data):
         st.caption('Загрузка заменит текущего союзника. Действие можно отменить в текущей сессии.')
         if st.button('Загрузить персонажа из листа', key='friend_import', type='primary'):
             candidate = deepcopy(data)
-            candidate['ally'] = imported_friend()
+            replacement = participant(candidate, 'ally')
+            replacement.clear()
+            replacement.update(imported_friend())
             if candidate['combat_active']:
                 refresh_turn_order(candidate)
             log('В отряд добавлен персонаж из листа', data=candidate)
@@ -1510,7 +1512,8 @@ def render_live_battle():
             token=actor_token(actor);target=participant(latest,token)
             used=sum(x['source']==token and x.get('counts',True) for x in latest['turn_actions'])
             st.caption(f"Действия {max(0,2-used)}/2 · Перемещение: {'использовано' if target.get('movement_used') else 'доступно'}")
-    st.caption(f"{caster['name']}: {caster['hp_current']}/{caster['hp_max']} HP · {latest['ally']['name']}: {latest['ally']['hp']}/{latest['ally']['hp_max']} HP")
+    ally = participant(latest, "ally")
+    st.caption(f"{caster['name']}: {caster['hp_current']}/{caster['hp_max']} HP · {ally['name']}: {ally['hp']}/{ally['hp_max']} HP")
 
 
 

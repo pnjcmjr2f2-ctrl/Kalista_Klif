@@ -48,7 +48,7 @@ with TemporaryDirectory() as directory:
    assert json.loads(save.read_text())==d,'Staged bonus leaked into save'
   app.button(key='loot_loot-staff_assign').click().run();assert not app.exception
   actual=json.loads(save.read_text());record=actual['loot_batches'][0]['items'][0];assert record['recipient']=='ally'
-  received=next(x for x in actual['ally']['sheet_profile']['equipment'] if x['id']=='loot-staff:0');assert not received['equipped']
+  received=next(x for x in e.participant(actual, 'ally')['sheet_profile']['equipment'] if x['id']=='loot-staff:0');assert not received['equipped']
   assert received['bonuses']['Сила заклинаний']==(25 if editing else 15)
   app.run();assert json.loads(save.read_text())==actual,'Rerun duplicated loot'
 print('Passed: pure previews match actual equip for both heroes, legendary growth, empty slots, resistance cap, recipient switching, staged edits, reserve assignment, no save writes or duplicate loot.')

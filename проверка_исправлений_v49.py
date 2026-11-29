@@ -33,5 +33,5 @@ with TemporaryDirectory() as folder:
  d=fresh();e.recalc(d);d['ally']['hp']=1;save.write_text(json.dumps(d,ensure_ascii=False))
  app=AppTest.from_file(str(source),default_timeout=40);app.secrets['access']={'gm_password':'g','player_password':'p'};app.session_state['_role']='player';app.session_state['_edit_mode']=False;app.run();assert not app.exception
  app.button(key='ps_long_rest').click().run();assert not app.exception
- actual=json.loads(save.read_text());assert actual['ally']['hp']==actual['ally']['hp_max']
+ actual=json.loads(save.read_text());assert e.participant(actual, 'ally')['hp']==e.participant(actual, 'ally')['hp_max']
 print('Reinforcement positions, repeated close counterattacks, final damage, XP/loot once, and player rest without editing: OK')

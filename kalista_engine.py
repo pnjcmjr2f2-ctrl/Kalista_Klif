@@ -12,7 +12,7 @@ from kalista_shapes import is_area,check_area_aim,shape_targets
 from kalista_map import ensure_positions,separation,validate_ability,check_point_range,move,point
 
 LEGACY_SCHEMA_VERSION = 32
-CURRENT_SCHEMA_VERSION = 33
+CURRENT_SCHEMA_VERSION = 34
 
 ELEMENTS = ["Огонь", "Земля", "Вода", "Воздух", "Тьма", "Свет"]
 
@@ -187,9 +187,10 @@ def recalc_kalista(character):
 
 
 def recalc(d):
-    caster = participant(d, "player") if "ally" in d else d
+    is_campaign = "enemies" in d
+    caster = participant(d, "player") if is_campaign else d
     recalc_kalista(caster)
-    if "ally" in d and "spells" in caster:
+    if is_campaign and "spells" in caster:
         from kalista_skills import initialize
         initialize(d)
 
@@ -255,7 +256,7 @@ def validate_tree(value, template, path="сохранение"):
 
 def migrate(saved):
     """Normalize the historical layout, or validate an already current save."""
-    if isinstance(saved, dict) and saved.get("schema_version") == CURRENT_SCHEMA_VERSION:
+    if isinstance(saved, dict) and saved.get("schema_version") in (33, CURRENT_SCHEMA_VERSION):
         validate_current_save(saved)
         return deepcopy(saved)
     validate_tree(saved, DEFAULT)
@@ -537,7 +538,7 @@ def migrate(saved):
 
 def migrate_save(saved):
     """Read every supported on-disk schema into the current working layout."""
-    from kalista_characters import demote_kalista, promote_kalista
+    from kalista_characters import demote_companion, demote_kalista, promote_companion, promote_kalista
 
     if not isinstance(saved, dict):
         raise ValueError("Сохранение должно быть объектом")
@@ -547,33 +548,64 @@ def migrate_save(saved):
     if version == CURRENT_SCHEMA_VERSION:
         validate_current_save(saved)
         return deepcopy(saved)
-    legacy = saved if version == LEGACY_SCHEMA_VERSION else migrate(saved)
-    current = promote_kalista(legacy)
+    previous = saved
+    if version < 33:
+        legacy = saved if version == LEGACY_SCHEMA_VERSION else migrate(saved)
+        previous = promote_kalista(legacy)
+        if demote_kalista(previous) != legacy:
+            raise ValueError("Преобразование сохранения изменило данные Калисты")
+    validate_current_save(previous)
+    current = promote_companion(previous)
     validate_current_save(current)
-    if demote_kalista(current) != legacy:
-        raise ValueError("Преобразование сохранения изменило игровые данные")
+    if demote_companion(current) != previous:
+        raise ValueError("Преобразование сохранения изменило данные спутника")
     return current
 
 
 def validate_current_save(data):
-    """Validate the current layout without migrating, defaulting or recalculating."""
+    """Validate either roster layout without migrating, defaulting or recalculating."""
     from kalista_character_fields import KALISTA_ROOT_FIELDS
-    from kalista_characters import HERO_ID, list_characters
+    from kalista_characters import COMPANION_ID, HERO_ID, list_characters
     from kalista_player_model import validate_player_sheet
     from kalista_rarity import validate_rarity
     from kalista_skills import spent
 
-    if not isinstance(data, dict) or type(data.get("schema_version")) is not int or data["schema_version"] != 33:
-        raise ValueError("Ожидается сохранение схемы 33")
-    if not isinstance(data.get("characters"), dict) or data["characters"].keys() != {HERO_ID}:
-        raise ValueError("Неверное хранилище персонажей схемы 33")
+    version = data.get("schema_version") if isinstance(data, dict) else None
+    if type(version) is not int or version not in (33, CURRENT_SCHEMA_VERSION):
+        raise ValueError("Ожидается сохранение схемы 33 или 34")
+    roster_ids = {HERO_ID, COMPANION_ID} if version == 34 else {HERO_ID}
+    if not isinstance(data.get("characters"), dict) or data["characters"].keys() != roster_ids:
+        raise ValueError(f"Неверное хранилище персонажей схемы {version}")
     caster = participant(data, "player")
     list_characters(data)
     owned = KALISTA_ROOT_FIELDS["character"]
     personal = {key: value for key, value in DEFAULT.items() if key in owned}
     shared = {key: value for key, value in DEFAULT.items() if key not in owned}
+    if version == 34:
+        ally_template = shared.pop("ally")
+        ally = participant(data, "ally")
+        if not ally_template.keys() <= ally.keys():
+            raise ValueError("Неполные данные спутника")
+        validate_tree(ally, dict(ally_template, actions=[{}], skill_ranks={}), "Шеогарат")
+        if not ally["name"].strip():
+            raise ValueError("Нужно имя спутника")
+        profile = ally.get("sheet_profile")
+        if profile is not None and not isinstance(profile, dict):
+            raise ValueError("Повреждён лист спутника")
+        if profile:
+            validate_tree(profile, dict(level=0, currency={}, base_stats={}, stat_adjustments={},
+                                        formula_adjustments={}, resist_adjustments={}), "Лист спутника")
+        ally_ranks = ally.get("skill_ranks", {})
+        if any(type(rank) is not int or not 1 <= rank <= 10 for rank in ally_ranks.values()):
+            raise ValueError("Неверный ранг навыка спутника")
+        action_ids = set()
+        for action in ally.get("actions", []):
+            identifier = action.get("id")
+            if not isinstance(identifier, str) or not identifier or identifier in action_ids:
+                raise ValueError("Неверный или повторяющийся ID действия спутника")
+            action_ids.add(identifier)
     if not personal.keys() <= caster.keys() or not shared.keys() <= data.keys():
-        raise ValueError("Неполное сохранение схемы 33")
+        raise ValueError(f"Неполное сохранение схемы {version}")
     if caster.keys() & (KALISTA_ROOT_FIELDS["battle"] | KALISTA_ROOT_FIELDS["campaign"] | {"characters"}):
         raise ValueError("Общие данные кампании попали в запись Калисты")
     validate_tree(data, shared)
@@ -2146,7 +2178,7 @@ def effect_lifetime(effect):
 def public_player_state(data):
     # Whitelist public fields; never render the GM save, notes or hidden NPC records.
     result={key:deepcopy(data[key]) for key in ('combat_active','round','current_turn','turn_order','turn_serial','turn_actions')}
-    result['ally']=deepcopy(data['ally'])
+    result['ally']=deepcopy(participant(data, 'ally'))
     caster = participant(data, 'player')
     result['hero']={key:deepcopy(caster.get(key)) for key in ('name','hp_current','hp_max','mana_current','mana_max')}
     result['fighters']=[{'token':token,'name':target['name'],'hp':target[hp_fields(target)[0]],'hp_max':target[hp_fields(target)[1]],'side':combat_side(data,token)} for token,target in participants(data)]
@@ -2178,7 +2210,7 @@ def resolve_player_request(data,request_id,accept):
         request.update(status='rejected',message='Ведущий отклонил действие');return ['Предложение игрока отклонено']
     if request.get('map_revision',data.get('map_revision',0))!=data.get('map_revision',0):raise ValueError('Карта изменилась; предложи действие заново')
     if request['turn_serial']!=data['turn_serial']: raise ValueError('Предложение относится к прошедшему ходу')
-    action=next((a for a in data['ally']['actions'] if a['id']==request['action_id']),None)
+    action=next((a for a in participant(data, 'ally')['actions'] if a['id']==request['action_id']),None)
     if data['combat_active'] and actor_token(get_current_actor(data))!='ally' and not (action or {}).get('reaction'): raise ValueError('Сейчас ход другого участника')
     messages=perform_action(data,'ally',request['action_id'],request['victims'],False,reaction=False,destination=request.get('destination'),area_center=request.get('area_center'))
     request=next(r for r in data['player_requests'] if r['id']==request_id)

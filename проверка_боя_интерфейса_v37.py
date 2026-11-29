@@ -14,7 +14,7 @@ with TemporaryDirectory() as directory:
  d=fresh();d=e.migrate_save(d);save.write_text(json.dumps(d,ensure_ascii=False))
  app=AppTest.from_file(str(source),default_timeout=30);app.secrets['access']={'gm_password':'g','player_password':'p'};app.session_state['_role']='player';app.run();app.radio(key='player_section').set_value('Бой').run();assert not app.exception
  app.selectbox(key='player_battle_target').set_value('enemy:2').run();assert not app.exception
- attack=next(x['id'] for x in d['ally']['actions'] if x['name']=='Удар оружием')
+ attack=next(x['id'] for x in e.participant(d,'ally')['actions'] if x['name']=='Удар оружием')
  app.selectbox(key='action_choice_ally').set_value(attack).run();assert app.multiselect(key='action_targets_ally_'+attack).value==['enemy:2']
  assert json.loads(save.read_text())==d
  app.radio(key='player_section').set_value('Обзор').run();app.radio(key='player_section').set_value('Бой').run();assert app.selectbox(key='player_battle_target').value=='enemy:2'
@@ -24,7 +24,7 @@ with TemporaryDirectory() as directory:
  app.multiselect(key='action_targets_ally_'+attack).set_value(['enemy:1','enemy:2']).run();app.run();assert app.multiselect(key='action_targets_ally_'+attack).value==['enemy:1','enemy:2']
  app.selectbox(key='player_battle_target').set_value('enemy:1').run();assert app.multiselect(key='action_targets_ally_'+attack).value==['enemy:1']
  # Self-only buffs explicitly target the caster, not the selected enemy.
- eye=next(x['id'] for x in d['ally']['actions'] if x.get('rule')=='eye')
+ eye=next(x['id'] for x in e.participant(d,'ally')['actions'] if x.get('rule')=='eye')
  app.selectbox(key='action_choice_ally').set_value(eye).run();assert app.multiselect(key='action_targets_ally_'+eye).value==['ally']
  assert any('Применится к: Шеогарат' in x.value for x in app.caption)
  assert app.button(key='perform_ally_'+eye).disabled # unavailable outside a battle

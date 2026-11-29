@@ -17,7 +17,7 @@ with TemporaryDirectory() as folder:
         if page=='Отряд':
             app.radio(key='friend_view').set_value('Правка').run();assert not app.exception
             attack=next(x for x in app.number_input if x.label=='Урон атаки')
-            assert attack.value==d['ally']['sheet_profile']['attack']
+            assert attack.value==e.participant(d,'ally')['sheet_profile']['attack']
             assert attack.min==0.0
     assert json.loads(save.read_text())==d,'Opening numeric editors changed save'
 print('Passed: fractional ally attack and related numeric editors open without type mismatch; viewing preserves saved values.')

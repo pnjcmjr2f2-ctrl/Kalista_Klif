@@ -154,7 +154,7 @@ class RegistryTests(TestCase):
             second_path = campaign_save_path(root, second)
             other_bytes = second_path.read_bytes()
             data, revision = read_state(first_path)
-            data["ally"]["name"] = "Другое имя"
+            participant(data, "ally")["name"] = "Другое имя"
             data[REGISTRY_FIELD].reverse()
             write_state(first_path, data, revision, migrate)
             before = first_path.read_bytes()

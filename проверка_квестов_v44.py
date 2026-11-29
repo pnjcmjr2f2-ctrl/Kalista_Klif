@@ -34,7 +34,7 @@ with TemporaryDirectory() as folder:
     player=AppTest.from_file(str(source),default_timeout=30);player.secrets['access']={'gm_password':'g','player_password':'p'};player.session_state['_role']='player';player.session_state['_edit_mode']=True;player.run();player.radio(key='player_section').set_value('Квесты').run();assert not player.exception
     player.text_input(key='ps_quest_new_name').set_value('Поручение Шеогарату');player.text_area(key='ps_quest_new_desc').set_value('Доставить ответ');player.text_area(key='ps_quest_new_reward').set_value('50 XP')
     next(x for x in player.button if x.label=='Сохранить квест').click().run();assert not player.exception
-    actual=json.loads(save.read_text());assert actual['ally']['sheet_profile']['quests'][0]['reward']=='50 XP'
+    actual=json.loads(save.read_text());assert e.participant(actual, 'ally')['sheet_profile']['quests'][0]['reward']=='50 XP'
     player.toggle(key='_edit_mode').set_value(False).run();assert not player.exception
     assert any('50 XP' in x.value for x in player.markdown)
 print('Passed: legacy quest drafts, editable rewards, read-only descriptions, empty-text preservation, structured reward/extra-field preservation, no automatic payout, both character sheets.')

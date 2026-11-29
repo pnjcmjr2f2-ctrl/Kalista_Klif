@@ -93,7 +93,7 @@ class CampaignIntegrationTests(TestCase):
         self.assertEqual(player.radio(key="player_section").value, "Обзор")
         for campaign in (first, second):
             data, _ = read_state(self.selection.save_path(campaign))
-            self.assertNotEqual(data["ally"]["sheet_profile"]["notes"], "Черновик первой кампании")
+            self.assertNotEqual(participant(data, "ally")["sheet_profile"]["notes"], "Черновик первой кампании")
         self.assertTrue(any("Союзник вторая" in item.value for item in player.markdown))
         self.assertEqual(participant(gm.session_state["data"], "player")["name"], "Калиста вторая")
         self.assertEqual(participant(gm.session_state["data"], "player")["gold"], DEFAULT["gold"])

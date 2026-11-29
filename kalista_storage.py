@@ -27,18 +27,20 @@ def _save_text(path):
     return Path(path).read_bytes().decode("utf-8")
 
 
-def migration_backup_path(path):
-    return Path(path).with_suffix(".pre-v33.json")
+def migration_backup_path(path, target_version=33):
+    if target_version not in (33, 34):
+        raise ValueError("Неизвестная версия резервной копии миграции")
+    return Path(path).with_suffix(f".pre-v{target_version}.json")
 
 
-def _backup_before_upgrade(path, old):
-    backup = migration_backup_path(path)
+def _backup_before_upgrade(path, old, target_version):
+    backup = migration_backup_path(path, target_version)
     if backup.is_symlink():
         raise ValueError("Резервная копия миграции является символической ссылкой")
     if backup.exists():
         if _save_text(backup) == old:
             return
-        backup = path.with_suffix(f".pre-v33-{revision(old)}.json")
+        backup = path.with_suffix(f".pre-v{target_version}-{revision(old)}.json")
         if backup.is_symlink():
             raise ValueError("Резервная копия миграции является символической ссылкой")
         if backup.exists():
@@ -96,16 +98,17 @@ def write_state(path, state, expected_revision, validator):
             validated_previous = validator(previous)
             old_version = previous.get("schema_version", 5)
             new_version = state.get("schema_version", 5)
-            if old_version >= 33 and new_version < 33:
-                raise ValueError("Запись старой схемы поверх схемы 33 запрещена")
-            if old_version < 33 and new_version == 33:
-                _backup_before_upgrade(path, old)
+            if old_version >= 33 and new_version < old_version:
+                raise ValueError("Запись старой схемы поверх новой запрещена")
+            upgrading = new_version >= 33 and new_version > old_version
+            if upgrading:
+                _backup_before_upgrade(path, old, 33 if old_version < 33 else 34)
             snapshot_text(path, old, "auto")
             atomic_text(path.with_suffix(".json.bak"), old)
             entries = _history(path)
             if entries and entries[-1]['after'] != revision(old):
                 entries = []
-            migrated_only = old_version < 33 and new_version == 33 and validated_previous == state
+            migrated_only = upgrading and validated_previous == state
             if migrated_only:
                 if entries:
                     entries[-1]['after'] = revision(payload)
@@ -182,10 +185,16 @@ def undo_state(path,expected_revision,validator):
         entry = entries.pop()
         payload = entry['before']
         restored = json.loads(payload)
-        if json.loads(old).get("schema_version") == 33 and restored.get("schema_version") != 33:
-            from kalista_engine import migrate_save
+        from kalista_engine import CURRENT_SCHEMA_VERSION, migrate, migrate_save
 
-            restored = migrate_save(restored)
+        version = json.loads(old).get("schema_version")
+        if version in (33, CURRENT_SCHEMA_VERSION) and restored.get("schema_version") != version:
+            candidate = migrate_save(restored)
+            if version == 33:
+                from kalista_characters import demote_companion
+
+                candidate = migrate(demote_companion(candidate))
+            restored = candidate
             raw_revision = revision(payload)
             payload = json.dumps(restored, ensure_ascii=False, indent=2, allow_nan=False)
             if entries and entries[-1]['after'] == raw_revision:
@@ -208,14 +217,17 @@ def restore_backup(path, expected_revision, validator):
     return candidate
 
 
-def restore_migration_backup(path, expected_revision):
+def restore_migration_backup(path, expected_revision, *, target_version=None):
     """Restore the original bytes offline; the next application load upgrades them."""
     from kalista_characters import _validate_kalista_state
     from kalista_engine import migrate
 
     path = Path(path)
-    backup = migration_backup_path(path)
     with locked(path):
+        if target_version is None:
+            latest = migration_backup_path(path, 34)
+            target_version = 34 if latest.exists() or latest.is_symlink() else 33
+        backup = migration_backup_path(path, target_version)
         old = _save_text(path)
         if revision(old) != expected_revision:
             raise StaleState("Игра изменилась; восстановление отменено")
@@ -224,7 +236,7 @@ def restore_migration_backup(path, expected_revision):
         payload = _save_text(backup)
         source = json.loads(payload)
         version = source.get("schema_version", 5) if isinstance(source, dict) else None
-        if type(version) is not int or not 5 <= version < 33:
+        if type(version) is not int or not 5 <= version < target_version or (target_version == 34 and version != 33):
             raise ValueError("Резервная копия не содержит исходную схему")
         if version == 32:
             _validate_kalista_state(source)

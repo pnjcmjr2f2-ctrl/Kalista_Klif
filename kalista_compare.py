@@ -18,7 +18,8 @@ def preview_equipment(data,item,owner,loot=False):
         caster['equipment'][slot]={k:0 for k in ('armor','attack','int','wis','spi','fire','dark','earth','water','air','light','spell_power')}
         caster['equipment'][slot].update(new);e.recalc(candidate)
     elif owner=='ally':
-        p=candidate['ally'].get('sheet_profile')
+        ally = e.participant(candidate, 'ally')
+        p = ally.get('sheet_profile')
         if not p:raise ValueError('Лист Шеогарата не загружен')
         if loot:
             gear=item['gear'];new=dict(id='preview-only',name=item['name'],rarity=item['rarity'],description=item['desc'],bonuses=deepcopy(gear['ally_bonuses']),slot=gear['slot'],equipped=True)
@@ -29,7 +30,7 @@ def preview_equipment(data,item,owner,loot=False):
         p['equipment']=[x for x in p['equipment'] if x.get('id')!=new.get('id')]
         for x in p['equipment']:
             if x['slot']==slot:x['equipped']=False
-        new['equipped']=True;ensure_growth(new,'ally',p['level']);p['equipment'].append(new);recalc_player(candidate['ally'])
+        new['equipped']=True;ensure_growth(new,'ally',p['level']);p['equipment'].append(new);recalc_player(ally)
     else:raise ValueError('Неизвестный персонаж')
     before=totals(data,owner);after=totals(candidate,owner)
     rows=[(label,value,after[label]) for label,value in before.items() if abs(value-after[label])>1e-8]
@@ -43,7 +44,7 @@ def totals(data,owner):
         result.update({'Броня':caster['armor'],'Атака':caster['phys_attack'],'Сила заклинаний':caster['spell_power']*100,'Максимум HP':caster['hp_max'],'Максимум маны':caster['mana_max'],'Инициатива':caster['initiative'],'Уклонение':e.evasion_chance(caster)*100})
         result.update({el:e.effective_defense(caster,el) for el in e.ELEMENTS})
     else:
-        a=data['ally'];p=a['sheet_profile'];result=dict(p['stats'])
+        a=e.participant(data, 'ally');p=a['sheet_profile'];result=dict(p['stats'])
         result.update({'Броня':a['armor'],'Атака':p['attack'],'Критический урон':p['critical_damage'],'Шанс крита':p['critical_chance'],'Сила заклинаний':a.get('spell_power',0)*100,'Максимум HP':a['hp_max'],'Уклонение':e.evasion_chance(a)*100})
         result.update({el:e.effective_defense(a,el) for el in e.ELEMENTS})
     return result

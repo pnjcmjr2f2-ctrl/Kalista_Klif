@@ -90,7 +90,7 @@ class KalistaInterfaceTests(TestCase):
                     app.session_state["_edit_mode"] = True
                     self.rerun(app)
                     saved, _ = read_state(save)
-                    self.assertEqual(saved["schema_version"], 33)
+                    self.assertEqual(saved["schema_version"], 34)
                     if detached:
                         self.assertFalse(migration_backup_path(save).exists())
                     else:

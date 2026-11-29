@@ -9,7 +9,7 @@ from unittest.mock import patch
 from streamlit.testing.v1 import AppTest
 
 from kalista_campaigns import CampaignSelection, create_campaign
-from kalista_characters import REGISTRY_FIELD, demote_kalista, get_mutable_character
+from kalista_characters import REGISTRY_FIELD, demote_companion, demote_kalista, get_mutable_character
 from kalista_engine import DEFAULT, actor_target, actor_token, imported_friend, migrate, start_combat
 from kalista_storage import create_snapshot, read_state, write_state
 
@@ -72,34 +72,34 @@ class CharacterReplacementTests(TestCase):
         self.assertEqual([(actor_token(item), item["id"]) for item in updated["turn_order"]], roster)
         actor = next(item for item in updated["turn_order"] if actor_token(item) == "ally")
         self.assertIs(actor_target(updated, actor), ally)
-        self.assertEqual(read_state(self.path)[0]["ally"], ally)
+        self.assertEqual(self.ally(read_state(self.path)[0]), ally)
         self.click(app, "party_undo")
         restored = app.session_state["data"]
         self.assertEqual(restored[REGISTRY_FIELD], before[REGISTRY_FIELD])
-        self.assertEqual(self.ally(restored)["name"], before["ally"]["name"])
+        self.assertEqual(self.ally(restored)["name"], self.ally(before)["name"])
         self.assertIsNot(self.ally(restored), ally)
         self.assertEqual(self.other.read_bytes(), self.other_bytes)
 
     def test_failed_sheet_load_does_not_install_unsaved_ally(self):
         app = self.open_campaign(DEFAULT)
         before = self.path.read_bytes()
-        prior = deepcopy(app.session_state["data"]["ally"])
+        prior = deepcopy(self.ally(app.session_state["data"]))
         with patch("kalista_storage.write_state", side_effect=OSError("test")):
             self.click(app, "friend_import")
         self.assertTrue(any("Не удалось сохранить" in error.value for error in app.error))
-        self.assertEqual(app.session_state["data"]["ally"], prior)
+        self.assertEqual(self.ally(app.session_state["data"]), prior)
         self.assertEqual(self.path.read_bytes(), before)
         self.assertEqual(self.other.read_bytes(), self.other_bytes)
 
     def test_concurrent_write_prevents_stale_sheet_replacement(self):
         app = self.open_campaign(DEFAULT)
         current, revision = read_state(self.path)
-        current["ally"]["name"] = "Изменено другим сеансом"
+        self.ally(current)["name"] = "Изменено другим сеансом"
         write_state(self.path, current, revision, migrate)
         self.click(app, "friend_import")
         self.assertTrue(any("Игра обновилась" in warning.value for warning in app.warning))
         self.assertEqual(self.ally(app.session_state["data"])["name"], "Изменено другим сеансом")
-        self.assertEqual(read_state(self.path)[0]["ally"]["name"], "Изменено другим сеансом")
+        self.assertEqual(self.ally(read_state(self.path)[0])["name"], "Изменено другим сеансом")
         self.assertEqual(self.other.read_bytes(), self.other_bytes)
 
     def test_invalid_import_old_import_and_current_snapshot(self):
@@ -118,22 +118,28 @@ class CharacterReplacementTests(TestCase):
         self.assertEqual(self.path.read_bytes(), before)
         self.assertEqual(self.ally(app.session_state["data"])["name"], "До импорта")
 
-        legacy = demote_kalista(current)
+        legacy = demote_kalista(demote_companion(current))
         legacy["ally"]["name"] = "Из старого файла"
         self.upload(app, legacy)
         loaded = app.session_state["data"]
         imported = self.ally(loaded)
         self.assertEqual(imported["name"], "Из старого файла")
         self.assertEqual(loaded[REGISTRY_FIELD], registry)
-        self.assertEqual(loaded["schema_version"], 33)
+        self.assertEqual(loaded["schema_version"], 34)
 
-        native = deepcopy(loaded)
+        native = demote_companion(loaded)
         native["ally"]["name"] = "Из файла схемы 33"
         app.toggle(key="_edit_mode").set_value(True)
         self.run_app(app)
         self.upload(app, native)
         self.assertEqual(self.ally(app.session_state["data"])["name"], "Из файла схемы 33")
         self.assertEqual(read_state(self.path)[0]["character_registry"], registry)
+        native = deepcopy(app.session_state["data"])
+        self.ally(native)["name"] = "Из файла схемы 34"
+        app.toggle(key="_edit_mode").set_value(True)
+        self.run_app(app)
+        self.upload(app, native)
+        self.assertEqual(self.ally(app.session_state["data"])["name"], "Из файла схемы 34")
 
         app.toggle(key="_edit_mode").set_value(True)
         app.radio(key="page").set_value("Ведущий")

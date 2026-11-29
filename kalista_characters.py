@@ -1,6 +1,7 @@
 """Validate campaign character references and read their current metadata."""
 
 import json
+from copy import deepcopy
 from dataclasses import dataclass
 from uuid import UUID
 
@@ -74,7 +75,7 @@ def _character_entries(data: dict, *, required: bool = False) -> list[dict]:
         legacy = _LEGACY_CHARACTERS.get(character_id)
         if legacy is not None:
             _, legacy_token, slot = legacy
-            expected_slot = None if data.get("schema_version") == 33 and character_id == HERO_ID else list(slot)
+            expected_slot = None if _stored_in_roster(data, character_id) else list(slot)
             if token != legacy_token or entry["legacy_slot"] != expected_slot:
                 raise ValueError("Неверная ссылка на исходного персонажа")
         elif entry["legacy_slot"] is not None:
@@ -97,21 +98,29 @@ def _legacy_target(data: dict, entry: dict) -> dict:
     return target
 
 
+def _stored_in_roster(data: dict, character_id: str) -> bool:
+    version = data.get("schema_version", 5)
+    return (character_id == HERO_ID and version >= 33
+            or character_id == COMPANION_ID and version >= 34)
+
+
 def _registered_target(data: dict, entry: dict) -> dict:
-    if entry["character_id"] == HERO_ID and data.get("schema_version") == 33:
-        roster = data.get("characters")
-        target = roster.get(HERO_ID) if isinstance(roster, dict) else None
-        if not isinstance(target, dict):
-            raise ValueError("В реестре отсутствуют данные Калисты")
-        if data.keys() & KALISTA_ROOT_FIELDS["character"]:
-            raise ValueError("Конфликт данных Калисты в корне и реестре")
-        return target
-    return _legacy_target(data, entry)
+    character_id = entry["character_id"]
+    if not _stored_in_roster(data, character_id):
+        return _legacy_target(data, entry)
+    roster = data.get("characters")
+    target = roster.get(character_id) if isinstance(roster, dict) else None
+    if not isinstance(target, dict):
+        raise ValueError(f"В реестре отсутствуют данные персонажа {character_id}")
+    root_fields = KALISTA_ROOT_FIELDS["character"] if character_id == HERO_ID else {"ally"}
+    if data.keys() & root_fields:
+        raise ValueError(f"Конфликт данных персонажа {character_id} в корне и реестре")
+    return target
 
 
 def _entry_name(data: dict, entry: dict) -> str:
     try:
-        if entry["legacy_slot"] is None and entry["character_id"] != HERO_ID:
+        if entry["legacy_slot"] is None and entry["character_id"] not in _LEGACY_CHARACTERS:
             # Non-legacy entries can still describe existing enemies and NPCs.
             from kalista_engine import participant
 
@@ -129,7 +138,7 @@ def _entry_name(data: dict, entry: dict) -> str:
 def _resolve_legacy_combatant(data: dict, combat_token: str, *, required: bool) -> dict:
     """Resolve a legacy combat token within the supplied state, without engine calls."""
     for entry in _character_entries(data, required=required):
-        if entry["combat_token"] == combat_token and (entry["legacy_slot"] is not None or entry["character_id"] == HERO_ID):
+        if entry["combat_token"] == combat_token and (entry["legacy_slot"] is not None or entry["character_id"] in _LEGACY_CHARACTERS):
             target = _registered_target(data, entry)
             if not isinstance(target.get("name"), str):
                 raise ValueError("В реестре есть ссылка на персонажа с неверным именем")
@@ -341,3 +350,30 @@ def demote_kalista(state: dict) -> dict:
         for entry in state[REGISTRY_FIELD]
     ]
     return restore_kalista({"character_id": HERO_ID, "fields": caster}, remainder)
+
+
+def promote_companion(state: dict) -> dict:
+    """Move the entire companion payload, including extensions and the default ally."""
+    if state.get("schema_version") != 33:
+        raise ValueError("Для переноса спутника требуется схема 33")
+    result = deepcopy(state)
+    result["characters"][COMPANION_ID] = result.pop("ally")
+    result["schema_version"] = 34
+    for entry in result[REGISTRY_FIELD]:
+        if entry["character_id"] == COMPANION_ID:
+            entry["legacy_slot"] = None
+    return result
+
+
+def demote_companion(state: dict) -> dict:
+    """Rebuild the schema-33 layout for compatible companion data."""
+    if state.get("schema_version") != 34 or set(state.get("characters", {})) != {HERO_ID, COMPANION_ID}:
+        raise ValueError("Это состояние нельзя представить в схеме 33")
+    _resolve_ally(state, COMPANION_ID)
+    result = deepcopy(state)
+    result["ally"] = result["characters"].pop(COMPANION_ID)
+    result["schema_version"] = 33
+    for entry in result[REGISTRY_FIELD]:
+        if entry["character_id"] == COMPANION_ID:
+            entry["legacy_slot"] = ["ally"]
+    return result

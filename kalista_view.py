@@ -135,7 +135,7 @@ def show_text_value(value):
 
 def player_view(section,data,root,commit):
     if editing() or section in ('Обзор','Бой','Кубики','Сцена'):return False
-    a=data['ally'];p=a['sheet_profile'];st.subheader(section)
+    a=e.participant(data,'ally');p=a['sheet_profile'];st.subheader(section)
     selected=st.selectbox('Редкость предметов',['Все']+list(e.RARITIES),key='ps_view_rarity_'+section) if section in ('Снаряжение','Инвентарь') else 'Все'
     if section=='Характеристики':
         show_stats(p['stats'].items());st.caption(f"Уровень {p['level']} · Свободные очки {p['free_points']}")

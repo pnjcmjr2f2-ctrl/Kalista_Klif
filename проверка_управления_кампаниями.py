@@ -42,7 +42,7 @@ class CampaignManagementTests(TestCase):
         self.assertIsNotNone(self.info(first).created_at)
         first_save = self.selection.save_path(first)
         state, rev = read_state(first_save)
-        self.assertEqual(state["schema_version"], 33)
+        self.assertEqual(state["schema_version"], 34)
         self.assertEqual(participant(state, "player")["gold"], DEFAULT["gold"])
         participant(state, "player")["gold"] += 1
         write_state(first_save, state, rev, migrate)

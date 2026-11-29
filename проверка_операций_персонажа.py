@@ -140,10 +140,10 @@ class CompanionOperationTests(TestCase):
             edit_player_sheet(changed, "inventory", expected, expected, campaign_id=self.first)
 
         player = self.app()
-        self.assertEqual(player.number_input(key="ps_hp").value, changed["ally"]["hp"])
+        self.assertEqual(player.number_input(key="ps_hp").value, campaign_companion(changed, campaign_id=self.first)["hp"])
         restore_snapshot(self.path, snapshot_name, new_rev, migrate)
         self.click(player, key="ps_refresh")
-        self.assertEqual(player.number_input(key="ps_hp").value, seen["ally"]["hp"])
+        self.assertEqual(player.number_input(key="ps_hp").value, campaign_companion(seen, campaign_id=self.first)["hp"])
         player.number_input(key="ps_hp").set_value(80)
         self.click(player, label="Сохранить ресурсы")
         self.assertEqual(self.ally()["hp"], 80)
