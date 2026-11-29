@@ -1292,7 +1292,7 @@ def start_combat(data):
     for _, target in participants(data):
         for effect in target.get("effects", []): effect["applied_round"] = 0
     data["round"] = 1
-    data["player_turns_started"] = 0
+    participant(data, "player")["player_turns_started"] = 0
     data["turn_order"] = build_turn_order(data)
     data["current_turn"] = 0
     return ["=== Бой начат. Раунд 1 ==="] + begin_actor_turn(data)
@@ -1314,9 +1314,10 @@ def _end_combat(data):
         data['turn_excluded']=[key for key in data.get('turn_excluded',[]) if key in tokens]
     data["turn_order"] = []
     data["current_turn"] = 0
-    data["player_turns_started"] = 0
-    data["crit_boost_active"] = False
-    data["passives"]["cold_calculation"]["used"] = False
+    caster = participant(data, "player")
+    caster["player_turns_started"] = 0
+    caster["crit_boost_active"] = False
+    caster["passives"]["cold_calculation"]["used"] = False
     data['turn_serial']=data.get('turn_serial',0)+1
     data['turn_actions']=[]
     invalidate_player_requests(data,'Бой завершён')

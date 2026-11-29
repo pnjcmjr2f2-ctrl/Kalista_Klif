@@ -24,12 +24,12 @@ def hero(data, owner, *, campaign_id=None):
     return data if owner == 'player' else campaign_companion(data, campaign_id=campaign_id)
 def level(a):return (a.get('sheet_profile') or {}).get('level') or a.get('level') or 1
 def entries(data, owner, *, campaign_id=None):
-    return _entries(data, owner, hero(data, owner, campaign_id=campaign_id))
+    return _entries(owner, hero(data, owner, campaign_id=campaign_id))
 
 
-def _entries(data, owner, a):
-    result=[('spell:'+str(s['id']),s) for s in data['spells']] if owner=='player' else [('action:'+s['id'],s) for s in a.get('actions',[]) if not s.get('rule','').startswith('move_') and not s.get('needs_setup')]
-    if owner=='player':result += [('passive:'+key,data['passives'][key]) for key in PASSIVES if key in data['passives']]
+def _entries(owner, a):
+    result=[('spell:'+str(s['id']),s) for s in a['spells']] if owner=='player' else [('action:'+s['id'],s) for s in a.get('actions',[]) if not s.get('rule','').startswith('move_') and not s.get('needs_setup')]
+    if owner=='player':result += [('passive:'+key,a['passives'][key]) for key in PASSIVES if key in a['passives']]
     return result
 
 def sync_actor(actor,items):
@@ -43,10 +43,13 @@ def sync_actor(actor,items):
     for key,item in items:item['skill_rank']=ledger.get(key,1)
 
 def initialize(data, *, campaign_id=None):
+    from kalista_engine import participant
+
     # The engine initializes skills while migrating saves that predate the registry.
     ally = hero(data, 'ally', campaign_id=campaign_id) if REGISTRY_FIELD in data else data['ally']
-    sync_actor(data, _entries(data, 'player', data))
-    sync_actor(ally, _entries(data, 'ally', ally))
+    caster = participant(data, 'player')
+    sync_actor(caster, _entries('player', caster))
+    sync_actor(ally, _entries('ally', ally))
     for enemy in data['enemies']:
         sync_actor(enemy,[('action:'+a['id'],a) for a in enemy.get('actions',[]) if not a.get('rule','').startswith('move_')])
 
@@ -54,7 +57,7 @@ def upgrade(data, owner, key, *, campaign_id=None):
     if data['combat_active']:raise ValueError('Улучшение навыков доступно вне боя')
     actor = hero(data, owner, campaign_id=campaign_id)
     initialize(data, campaign_id=campaign_id)
-    available = dict(_entries(data, owner, actor))
+    available = dict(_entries(owner, actor))
     if key not in available:raise ValueError('Способность больше не существует')
     r=rank(available[key])
     if r>=10:raise ValueError('Достигнут X ранг')
@@ -98,7 +101,7 @@ def render(data, owner, path, *, campaign_id=None):
     import kalista_engine as e
     actor = hero(data, owner, campaign_id=campaign_id)
     st.info(f"Очки навыков: {actor.get('skill_points',0)} · 1 очко за каждые 4 уровня")
-    for key,item in _entries(data, owner, actor):
+    for key,item in _entries(owner, actor):
         r=rank(item)
         with st.expander(f"{item['name']} · ранг {r}/10"):
             st.caption(details(item))

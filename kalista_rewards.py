@@ -9,7 +9,9 @@ def begin_rewards(data):
 
     if data.get('combat_active'):raise ValueError('Бой уже начат')
     party=[]
-    if data['hp_current']>0 and 'player' not in data.get('turn_excluded',[]):party.append(dict(token='player',name=data['name'],level=data['level']))
+    caster = participant(data, 'player')
+    if caster['hp_current'] > 0 and 'player' not in data.get('turn_excluded', []):
+        party.append(dict(token='player', name=caster['name'], level=caster['level']))
     ally = participant(data, 'ally')
     p = ally.get('sheet_profile')
     if p and ally['hp']>0 and 'ally' not in data.get('turn_excluded',[]):party.append(dict(token='ally',name=ally['name'],level=p['level']))
@@ -33,7 +35,8 @@ def xp_share(enemy,hero_level,party_size):
     return floor(base*(.25 if high else 1)/max(1,party_size)),('слишком сильный враг: ограничение уровня и ×25%' if high else 'обычная награда')
 
 def settle_rewards(data):
-    from kalista_engine import participant, recalc
+    from kalista_engine import participant, recalc_kalista
+    from kalista_skills import initialize
     from kalista_player_model import recalc_player
     state=data.get('battle_rewards')
     if not state or state['settled'] or not data.get('combat_active'):return None
@@ -50,8 +53,11 @@ def settle_rewards(data):
             details.append(dict(name=enemy['name'],xp=reward,reason=reason));amount+=reward
         if character['level']>=MAX_LEVEL:amount=0
         before=character['level'];character['xp']+=amount;gained=advance_levels(character)
-        if token=='player':recalc(data)
-        else:recalc_player(target)
+        if token == 'player':
+            recalc_kalista(target)
+            initialize(data)
+        else:
+            recalc_player(target)
         summary['heroes'].append(dict(token=token,name=member['name'],xp=amount,level_before=before,level_after=character['level'],free_points=gained*4,details=details))
     roll_battle_loot(data,state,fallen)
     state['settled']=True;data['last_battle_reward']=summary
