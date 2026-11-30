@@ -232,17 +232,30 @@ def _preview(data, spec):
 
 
 def _generation(data, identity, root, revision, write):
+    presets = generation.presets(data)
+    preset = ui._pick("Сохранённый профиль генерации", {"": "Текущие параметры", **ui._names(presets)}, root+"preset")
+    old = presets.get(preset, {})
+    field = f"{root}fields:{preset}:"
+    seen = ui._form_revision(field, revision)
     mode = ui._pick("Режим генерации", {"random": "Случайный", "semi": "Полуавтоматический"}, root+"mode")
     profiles = ui._names(generation.profiles(data))
-    archetype = ui._pick("Архетип генерации", {"": "Случайный", **profiles}, root+"profile")
-    level = ui._count("Уровень генерации", root+"level", 1, 1, a.MAX_LEVEL)
-    difficulty = ui._pick("Сложность генерации", DIFFICULTY, root+"difficulty", "Обычный")
-    size = ui._count("Размер группы", root+"size", 1, 1, 24)
-    budget = ui._input(st.number_input, "Бюджет силы", min_value=0., value=10., key=root+"budget")
-    abilities = ui._count("Максимум способностей", root+"max-abilities", 3, maximum=50)
-    properties = ui._count("Максимум свойств", root+"max-properties", 6, maximum=50)
-    categories = sorted(items.CATEGORIES)
-    categories = ui._many("Допустимые категории предметов", _choices(categories), root+"categories", categories)
+    archetype = ui._pick("Архетип генерации", {"": "Случайный", **profiles}, field+"profile", old.get("archetype", ""))
+    level = ui._count("Уровень генерации", field+"level", old.get("level", 1), 1, a.MAX_LEVEL)
+    difficulty = ui._pick("Сложность генерации", DIFFICULTY, field+"difficulty", old.get("difficulty", "Обычный"))
+    size = ui._count("Размер группы", field+"size", old.get("size", 1), 1, 24)
+    budget = ui._input(st.number_input, "Бюджет силы", min_value=0., value=float(old.get("budget", 10)), key=field+"budget")
+    abilities = ui._count("Максимум способностей", field+"max-abilities", old.get("max_abilities", 3), maximum=50)
+    properties = ui._count("Максимум свойств", field+"max-properties", old.get("max_properties", 6), maximum=50)
+    categories = ui._many("Допустимые категории предметов", _choices(sorted(items.CATEGORIES)), field+"categories",
+                          old.get("categories", sorted(items.CATEGORIES)))
+    with st.expander("Сохранить параметры генерации"):
+        name = _text("Название профиля генерации", field+"name", old.get("name", ""))
+        if ui._button("Сохранить профиль генерации", key=field+"save", disabled=data["combat_active"] or seen != revision):
+            config = dict(name=name, level=level, difficulty=difficulty, size=size, budget=budget,
+                          max_abilities=abilities, max_properties=properties, categories=categories)
+            if archetype:
+                config["archetype"] = archetype
+            ui._commit(write, field, seen, generation.put_preset, config, ident=preset or None)
     draft = st.session_state.get(root+"draft")
     lock_options = {**GROUPS, "name": "Название", "level": "Уровень", "difficulty": "Сложность",
                     "metadata": "Архетип", **{f"stats.{key}": value for key, value in STATS.items()},

@@ -26,6 +26,45 @@ def profiles(data):
     return {**records, **data.get(enemies.KEY, {}).get("archetypes", {})}
 
 
+def presets(data):
+    return data.get(enemies.KEY, {}).get("generation_profiles", {})
+
+
+def validate_preset(data, record):
+    a._object(record, {"name", "level", "difficulty", "size", "budget", "max_abilities", "max_properties", "categories"},
+              "Профиль генерации", {"archetype"})
+    a._text(record["name"], "Название профиля генерации", required=True)
+    a._integer(record["level"], "Уровень", 1, a.MAX_LEVEL)
+    a._choice(record["difficulty"], enemies.DIFFICULTIES, "Сложность")
+    a._integer(record["size"], "Размер группы", 1, 24)
+    a._number(record["budget"], "Бюджет", 0)
+    a._integer(record["max_abilities"], "Лимит способностей", 0, 50)
+    a._integer(record["max_properties"], "Лимит особых свойств", 0, 50)
+    a._sequence(record["categories"], "Категории предметов")
+    for category in record["categories"]:
+        a._choice(category, items.CATEGORIES, "Категория предмета")
+    if len(record["categories"]) != len(set(record["categories"])):
+        raise ValueError("Повторяется категория предмета")
+    if "archetype" in record:
+        a._reference(record["archetype"], profiles(data), "Архетип")
+
+
+def put_preset(data, identity, record, *, ident=None):
+    from uuid import uuid4
+
+    a._gm(identity)
+    items._outside(data)
+    validate_preset(data, record)
+    candidate = deepcopy(data)
+    if ident is not None:
+        a._reference(ident, presets(data), "Профиль генерации")
+    ident = ident or uuid4().hex
+    catalogue = candidate.setdefault(enemies.KEY, {"version": 1, "templates": {}})
+    catalogue.setdefault("generation_profiles", {})[ident] = deepcopy(record)
+    items._publish(data, candidate)
+    return ident
+
+
 def validate_profile(row):
     a._object(row, {"name", "factors", "action", "reach", "damage", "tags"}, "Профиль архетипа",
               {"resists", "abilities", "equipment"})

@@ -2279,7 +2279,7 @@ with st.sidebar:
         st.session_state.clear();st.rerun()
     # Действия игрока применяются напрямую; очередь согласования больше не используется.
     st.toggle('Режим редактирования',key='_edit_mode',help='Показывает настройки персонажей, сцен и правил.')
-    page=st.radio("Меню",["Обзор","Бой","Отряд","Экипировка","Характеристики","Инвентарь","Заклинания","Квесты","Ведущий","Кубики","Биография","Сценарий","Способности","Предметы","Противники","Управление кампаниями"],label_visibility="collapsed", key="page")
+    page=st.radio("Меню",["Обзор","Бой","Отряд","Экипировка","Характеристики","Инвентарь","Заклинания","Квесты","Ведущий","Кубики","Биография","Сценарий","Способности","Предметы","Противники","Библиотека","Управление кампаниями"],label_visibility="collapsed", key="page")
     st.divider()
     if editing() and page != "Управление кампаниями":
         if st.button("💾 Сохранить",use_container_width=True):
@@ -2338,6 +2338,20 @@ def render_extended_enemy(data, token):
             campaign = st.session_state["_active_campaign"].campaign_id
             render_actor(data, token, session_identity(st.session_state), f"abilityedit:combat-enemy:{campaign}:",
                          st.session_state["_save_revision"], commit_enemy)
+
+
+if page == "Библиотека":
+    from kalista_library_ui import render as render_library
+
+    def reload_library_target():
+        latest = load()
+        recalc(latest)
+        st.session_state["data"] = latest
+        st.session_state["_committed_data"] = deepcopy(latest)
+
+    render_library(PROJECT_DIR / "component_library" / "library.json", data, session_identity(st.session_state),
+                   CAMPAIGNS, st.session_state["_active_campaign"], has_pending_changes, reload_library_target)
+    st.stop()
 
 
 if page == "Противники":

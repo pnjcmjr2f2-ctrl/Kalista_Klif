@@ -67,6 +67,170 @@ class ScenarioUI(TestCase):
     def draft(self, app):
         return app.session_state["_scenario_drafts"][None]["definition"]
 
+    def test_library_linked_package_install_and_conflicts(self):
+        import kalista_abilities as abilities
+        import kalista_enemy_generation as generator
+        import kalista_enemy_templates as enemies
+        import kalista_item_loot as loot
+        import kalista_items as items
+        import kalista_library as library
+        import kalista_scenarios as scenarios
+        from kalista_characters import register_character
+        from kalista_player_model import create_character_sheet
+        from kalista_storage import StaleState
+        from проверка_исполнения_способностей import item_template
+        from проверка_пользовательских_способностей import fixture
+
+        source = fixture()
+        ring = items.put_template(source, GM, item_template("Кольцо", "Кольцо 1", abilities=["rage_strike"],
+                                  resources=["rage"], bonuses={"Броня": 3}), template_id="ring")
+        crown = items.put_template(source, GM, item_template("Корона", "Шлем"), template_id="crown")
+        items.put_set(source, GM, dict(name="Дозор", parts=[ring, crown], tiers=[
+            dict(count=2, bonuses={"Броня": 4}, scaling={}, abilities=[], resources=[])]), set_id="guard")
+        table = loot.put_table(source, GM, dict(name="Награда", rolls=0, empty_weight=0, entries=[
+            dict(item=ring, minimum=1, maximum=1, weight=0, guaranteed=True)]))
+        boss = enemies.put_template(source, GM, dict(name="Страж", level=20, equipment=[ring, crown],
+                                    loot_table=table, phases={"call": {"trigger": "manual",
+                                    "summon": {"template": "boss", "limit": 1}}}), template_id="boss")
+        enemies.put_archetype(source, GM, "sentry", dict(name="Дозорный", tags=["guard"],
+                               action="Удар", reach="Ближняя", damage="Физический", factors={}, equipment=[ring]))
+        preset = generator.put_preset(source, GM, dict(name="Дозор", level=20, difficulty="Обычный", size=2,
+                                      budget=5, max_properties=4, max_abilities=2, categories=["Артефакт"],
+                                      archetype="sentry"))
+        scout = create_character_sheet("Дозорный", mana_max=25, mana_current=1)
+        register_character(source, "scout", scout, combat_token="character:scout-figure",
+                           controller_role="player", controller_id="secret-controller")
+        source["characters"]["scout"]["hp"] = 1
+        scenario = scenarios.new_scenario(GM, "Застава")
+        scenarios.put_enemy(scenario, GM, "guard", {"name": "Страж", "catalog_template": boss})
+        gate = scenarios.create_scene(scenario, GM, "Ворота", opponents=[{"template": "guard"}], positions={"character:scout-figure": [5., 5.]})
+        scenarios.set_initial_scene(scenario, GM, gate)
+        scenarios.install_scenario(source, GM, scenario)
+        package = library.capture(source, GM, [f"scenario:{scenario['id']}", f"generation:{preset}"],
+                                  library.metadata("Набор стража"))
+        self.assertEqual(len(package["nodes"]), 11)
+        self.assertIn("set:guard", package["dependencies"]["enemy:boss"])
+        self.assertIn("enemy:boss", package["dependencies"]["enemy:boss"])
+        payload = library.export_json(GM, package)
+        self.assertEqual(library.import_json(GM, payload), package)
+        self.assertNotIn("secret-controller", payload)
+        with self.assertRaisesRegex(ValueError, "повторяющийся"):
+            library.import_json(GM, '{"version":1,"version":1}')
+        for unauthorized in (lambda: library.capture(source, PLAYER, ["item:ring"], library.metadata("Нет")),
+                             lambda: library.import_json(PLAYER, payload)):
+            with self.assertRaises(ValueError):
+                unauthorized()
+
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "kalista_save.json"
+            destination = fixture()
+            definitions = destination[abilities.COMPONENT]["resources"]
+            definitions["rage"]["maximum"] = 7
+            current = write_state(path, destination, revision(""), e.migrate_save)
+            before = path.read_bytes()
+            with self.assertRaisesRegex(ValueError, "занят"):
+                library.install(path, GM, current, package)
+            with self.assertRaises(StaleState):
+                library.install(path, GM, revision(""), package)
+            broken = json.loads(payload)
+            del broken["nodes"]["resource:rage"]
+            with self.assertRaisesRegex(ValueError, "Отсутствует зависимость"):
+                library.install(path, GM, current, broken, "copy")
+            self.assertEqual(path.read_bytes(), before)
+
+            preview = library.preview_install(destination, GM, package, "copy")
+            mapping, installed_rev = library.install(path, GM, current, package, "copy")
+            self.assertEqual(mapping, preview)
+            self.assertNotEqual(mapping["resource:rage"], "resource:rage")
+            installed, _ = load_current_state(path)
+            replacement = mapping["resource:rage"].split(":", 1)[1]
+            self.assertEqual(installed[abilities.COMPONENT]["resources"][replacement]["maximum"], 5)
+            self.assertEqual(installed[abilities.COMPONENT]["resources"]["rage"]["maximum"], 7)
+            self.assertEqual(source[abilities.COMPONENT]["resources"]["rage"]["maximum"], 5)
+            new_scout = installed["characters"]["scout"]
+            self.assertEqual(new_scout["hp"], new_scout["hp_max"])
+            self.assertEqual(new_scout["mana_current"], 25)
+            self.assertEqual(installed["controllers"]["scout"], {"id": "gm", "role": "gm"})
+            self.assertEqual(installed["positions"]["character:scout"], [5., 5.])
+            self.assertEqual(generator.presets(installed)[preset]["archetype"], "sentry")
+            scenarios.start_encounter(installed, GM)
+            guard = installed["enemies"][0]
+            self.assertEqual(guard[abilities.OWNER_STATE]["resources"][replacement]["current"], 3)
+            self.assertEqual(len(list(items.set_bonuses(installed, guard))), 1)
+
+            with self.assertRaises(ValueError):
+                library.install(path, PLAYER, installed_rev, package, "replace")
+            snapshot = library.capture(source, GM, ["resource:rage"], library.metadata("Ресурс"))
+            _, after = library.install(path, GM, installed_rev, snapshot, "replace")
+            same, unchanged = library.install(path, GM, after, snapshot)
+            self.assertEqual((same, unchanged), ({"resource:rage": "resource:rage"}, after))
+
+    def test_library_streamlit_capture_find_copy_batch_install_and_reload(self):
+        import kalista_abilities as abilities
+        import kalista_library as library
+        from kalista_campaigns import campaign_save_path
+        from kalista_storage import StaleState
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            script, save, _ = self.prepare(root)
+            data, rev = load_current_state(save)
+            abilities.put_resource(data, GM, dict(name="Жар", description="Запас",
+                                  maximum=10, initial=2, restore={}, reset={},
+                                  maximum_scaling={"mode": "linear", "rate": 1}), resource_id="heat")
+            write_state(save, data, rev, e.migrate_save)
+            target = create_campaign(root / "campaigns", campaign())
+            gm = self.client(script)
+            gm.radio(key="page").set_value("Библиотека")
+            self.run_app(gm)
+            self.widget(gm, "radio", "Раздел библиотеки").set_value("Из кампании")
+            self.run_app(gm)
+            self.widget(gm, "multiselect", "Определения текущей кампании").set_value(["resource:heat"])
+            self.run_app(gm)
+            self.button(gm, "Сохранить в библиотеку")
+
+            path = root / "component_library" / "library.json"
+            state, saved_rev = library.read(path, GM)
+            original, = state["entries"]
+            with self.assertRaises(ValueError):
+                library.read(path, PLAYER)
+            with self.assertRaises(StaleState):
+                library.update(path, GM, revision(""), {None: state["entries"][original]})
+            self.widget(gm, "radio", "Раздел библиотеки").set_value("Записи")
+            self.run_app(gm)
+            self.widget(gm, "text_input", "Поиск по названию").set_value("жар")
+            self.run_app(gm)
+            self.widget(gm, "multiselect", "Записи для просмотра и установки").set_value([original])
+            self.run_app(gm)
+            self.assertTrue(list(gm.table))
+            self.widget(gm, "text_input", "Название записи").set_value("Жар дозора")
+            self.button(gm, "Копировать запись или пакет")
+            state, _ = library.read(path, GM)
+            self.assertEqual(len(state["entries"]), 2)
+            with self.assertRaises(StaleState):
+                library.restore(path, GM, saved_rev)
+            self.widget(gm, "multiselect", "Записи для просмотра и установки").set_value(list(state["entries"]))
+            self.run_app(gm)
+            self.widget(gm, "text_input", "Добавить теги").set_value("дозор")
+            self.button(gm, "Предпросмотр массовых правок")
+            self.button(gm, "Подтвердить массовые правки")
+            self.choose(gm, "Целевая кампания", target)
+            self.button(gm, "Предпросмотр установки")
+            self.button(gm, "Установить в кампанию")
+            self.assertFalse(list(gm.error), [row.value for row in gm.error])
+            installed, _ = load_current_state(campaign_save_path(root / "campaigns", target))
+            self.assertEqual(list(installed[abilities.COMPONENT]["resources"]), ["heat"])
+            fresh = self.client(script)
+            fresh.radio(key="page").set_value("Библиотека")
+            self.run_app(fresh)
+            reopened, recent = library.read(path, GM)
+            self.assertTrue(all(pack["metadata"]["tags"] == ["дозор"] for pack in reopened["entries"].values()))
+            player = self.client(script, PLAYER)
+            self.assertNotIn("Библиотека", player.radio(key="player_section").options)
+            previous = library.restore(path, GM, recent)
+            self.assertTrue(all(not pack["metadata"]["tags"] for pack in previous["entries"].values()))
+            self.assertEqual(library.read(path, GM)[0], previous)
+
     def test_create_play_export_reuse_and_restore(self):
         with TemporaryDirectory() as temporary:
             root = Path(temporary)

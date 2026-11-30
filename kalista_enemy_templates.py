@@ -548,8 +548,9 @@ def write_operation(path, identity, expected_revision, operation, *args, **kwarg
 
     a._gm(identity)
     from kalista_enemy_drops import configure, put_settings
+    from kalista_enemy_generation import put_preset
 
-    if operation not in (put_template, copy_template, add_enemy, activate, switch_phase, summon, configure, put_settings, put_archetype, add_group):
+    if operation not in (put_template, copy_template, add_enemy, activate, switch_phase, summon, configure, put_settings, put_archetype, add_group, put_preset):
         raise ValueError("Неизвестная операция с противником")
     saved, rev = read_state(path)
     if rev != expected_revision:
@@ -566,11 +567,13 @@ def validate(data):
 
     templates = definitions(data)
     if KEY in data:
-        a._object(data[KEY], {"version", "templates"}, "Каталог противников", {"archetypes"})
-        from kalista_enemy_generation import validate_profile
+        a._object(data[KEY], {"version", "templates"}, "Каталог противников", {"archetypes", "generation_profiles"})
+        from kalista_enemy_generation import validate_preset, validate_profile
 
         for row in a._mapping(data[KEY].get("archetypes", {}), "Архетипы").values():
             validate_profile(row)
+        for row in a._mapping(data[KEY].get("generation_profiles", {}), "Профили генерации").values():
+            validate_preset(data, row)
         a._integer(data[KEY]["version"], "Версия каталога противников", 1, 1)
         for spec in a._mapping(templates, "Каталог противников").values():
             _definition(data, spec, templates)
