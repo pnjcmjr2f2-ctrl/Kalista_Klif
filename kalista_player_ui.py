@@ -404,8 +404,14 @@ def abilities(data,root):
         action_form(root,None,expected)
 
 
-def action_form(root,action,expected):
-    x=action or e.action_template('');prefix='ps_action_'+(x['id'] if action else 'new')
+def action_form(root,action,expected,*,save_actions=None,key_prefix=""):
+    x=action or e.action_template('');prefix=key_prefix+'ps_action_'+(x['id'] if action else 'new')
+
+    def save(values):
+        if save_actions is None:
+            commit(root, 'actions', values, expected)
+        else:
+            save_actions(values)
     with st.form(widget_key(prefix)):
         editor_tabs=st.tabs(['Основное', 'Эффекты', 'Дополнительно', 'Правила'])
         with editor_tabs[0]:
@@ -435,8 +441,9 @@ def action_form(root,action,expected):
         if st.form_submit_button('Сохранить способность'):
             new=deepcopy(x);new.update(name=name,kind=kind,amount=amount,shared_attack=shared,damage_type=dtype,reach=reach,mana_cost=mana,cooldown=cooldown,hits=hits,effect_kind=effect,effect_value=effect_value,duration=duration,effect_element=element,max_stacks=stacks,charges_max=charges,charges_left=left,armor_penetration=penetration,extra_dice_count=dice,extra_dice_sides=sides,reaction=reaction,manual_recharge=manual,description=desc,needs_setup=not ready,range_m=range_m,area_radius_m=radius,**shape_settings)
             values=[new if old['id']==x['id'] else old for old in expected] if action else expected+[new]
-            commit(root,'actions',values,expected)
-    if action and st.button('Удалить способность',key=widget_key(prefix+'_delete')):commit(root,'actions',[old for old in expected if old['id']!=x['id']],expected)
+            save(values)
+    if action and st.button('Удалить способность',key=widget_key(prefix+'_delete')):
+        save([old for old in expected if old['id'] != x['id']])
 
 def render_section(section,data,root,*,character_id=COMPANION_ID,draft=False,revision=None):
     _authorize_sheet(data, character_id)

@@ -86,7 +86,7 @@ def has_pending_changes():
 
 def clear_campaign_state():
     for key in list(st.session_state):
-        if key not in ('_role', SESSION_IDENTITY):
+        if key not in ('_role', SESSION_IDENTITY, '_scenario_drafts'):
             del st.session_state[key]
 
 
@@ -1787,7 +1787,9 @@ def render_loot(data):
                             root_keys={'Броня':'armor','Атака':'attack','Интеллект':'int','Сила заклинаний':'spell_power'}
                             for key,value in list(item['gear']['ally_bonuses'].items()):
                                 new=st.number_input('Бонус: '+key,min_value=0,value=value,key=prefix+'_bonus_'+key)
-                                item['gear']['ally_bonuses'][key]=new;item['gear']['root_bonuses'][root_keys[key]]=new
+                                item['gear']['ally_bonuses'][key]=new
+                                if key in root_keys:
+                                    item['gear']['root_bonuses'][root_keys[key]]=new
                         elif item.get('use'):item['use']['value']=st.number_input('Сила расходника',min_value=1,value=item['use']['value'],key=prefix+'_use')
                 st.write(item['desc'])
                 if item.get('gear'):
@@ -2024,6 +2026,12 @@ def render_player():
             st.markdown(public["scene"])
         else:
             st.caption("Ведущий ещё не начал сцену")
+        if public.get("scene_quests"):
+            st.subheader("Квесты сцены")
+            for quest in public["scene_quests"]:
+                st.write(f'{quest["name"]} · {quest["status"]}')
+                if quest["desc"]:
+                    st.write(quest["desc"])
         return
     if public["combat_active"] and section != "Бой":
         current = get_current_actor(data)
@@ -2190,7 +2198,7 @@ with st.sidebar:
         st.session_state.clear();st.rerun()
     # Действия игрока применяются напрямую; очередь согласования больше не используется.
     st.toggle('Режим редактирования',key='_edit_mode',help='Показывает настройки персонажей, сцен и правил.')
-    page=st.radio("Меню",["Обзор","Бой","Отряд","Экипировка","Характеристики","Инвентарь","Заклинания","Квесты","Ведущий","Кубики","Биография","Управление кампаниями"],label_visibility="collapsed", key="page")
+    page=st.radio("Меню",["Обзор","Бой","Отряд","Экипировка","Характеристики","Инвентарь","Заклинания","Квесты","Ведущий","Кубики","Биография","Сценарий","Управление кампаниями"],label_visibility="collapsed", key="page")
     st.divider()
     if editing() and page != "Управление кампаниями":
         if st.button("💾 Сохранить",use_container_width=True):
@@ -2220,6 +2228,29 @@ with st.sidebar:
 
 if page == 'Управление кампаниями':
     render_campaign_management(data)
+    st.stop()
+
+
+if page == "Сценарий":
+    from kalista_scenario_ui import render as render_scenario
+    from kalista_scenarios import apply_scenario_operation
+
+    def commit_scenario(expected_revision, operation, *args):
+        try:
+            campaign_write(apply_scenario_operation, session_identity(st.session_state),
+                           expected_revision, operation, *args)
+            latest = load()
+            st.session_state["data"] = latest
+            st.session_state["_committed_data"] = deepcopy(latest)
+            return True
+        except StaleState:
+            st.error("Сценарий изменился. Обновите игру перед повторной попыткой.")
+        except (ValueError, TypeError, KeyError, OSError) as exc:
+            st.error(str(exc))
+        return False
+
+    render_scenario(data, st.session_state["_active_campaign"].campaign_id,
+                    st.session_state["_save_revision"], commit_scenario, render_loot)
     st.stop()
 
 

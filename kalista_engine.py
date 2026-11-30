@@ -2228,6 +2228,10 @@ def public_player_state(data):
     result['fighters']=[{'token':token,'name':target['name'],'hp':target[hp_fields(target)[0]],'hp_max':target[hp_fields(target)[1]],'side':combat_side(data,token)} for token,target in participants(data)]
     scene=scene_record(data,data['active_scene_id'])
     result['scene']=scene_player_text(data,scene['id']) if scene else ''
+    if "scenario" in data:
+        from kalista_scenarios import public_quests
+
+        result["scene_quests"] = public_quests(data)
     # Turn results are authored combat summaries; exclude action descriptions / NPC secrets.
     result['requests']=[{key:r.get(key) for key in ('id','action_name','status','message')} for r in data.get('player_requests',[])][-10:]
     return result

@@ -41,6 +41,20 @@ def new_scenario(identity, name, description="", *, gm_notes=""):
                 enemies={}, maps={}, quests={})
 
 
+def update_description(definition, identity, name, description="", gm_notes=""):
+    _change(definition, identity, lambda candidate: candidate.update(
+        name=_text(name, True), description=_text(description), gm_notes=_text(gm_notes),
+    ))
+
+
+def copy_definition(definition, identity):
+    """Export or import the description alone, with no campaign state."""
+    _gm(identity)
+    _validate_definition(definition)
+    return deepcopy(definition)
+
+
+
 def _scene_record(scene, status="Подготовка"):
     fields = ("id", "name", "location", "summary", "gm_notes", "npc_ids")
     return {**{key: deepcopy(scene[key]) for key in fields}, "status": status, "result": ""}
@@ -51,6 +65,10 @@ def _validate_enemy(enemy):
                                      attack_type="", initiative=0, resists={}, equipment=[],
                                      is_elite=False, is_boss=False, side=""))
     _text(enemy.get("name"), True)
+    for row in enemy.get("equipment", []):
+        if not isinstance(row, dict):
+            raise ValueError("Неверное снаряжение противника")
+        _text(row.get("name"), True)
     for key in ("hp", "hp_max", "armor", "attack_damage", "initiative"):
         engine.nonnegative_int(enemy.get(key), key)
     engine.xp_needed(enemy.get("level"))
@@ -115,7 +133,7 @@ def _validate_definition(definition, *, ready=False):
             raise ValueError("Несовпадение ID квеста")
         _text(quest.get("name"), True)
         _text(quest.get("desc"))
-        if quest.get("status") not in STATUSES:
+        if quest.get("status") not in STATUSES or type(quest.get("visible", True)) is not bool:
             raise ValueError("Неверный статус квеста")
     for enemy in definition["enemies"].values():
         _validate_enemy(enemy)
@@ -250,9 +268,9 @@ def put_enemy(definition, identity, template_id, enemy, *, update=False):
     return _put(definition, identity, "enemies", template_id, record, update=update)
 
 
-def put_quest(definition, identity, quest_id, name, desc="", *, status="Ожидание", update=False):
+def put_quest(definition, identity, quest_id, name, desc="", *, status="Ожидание", visible=True, update=False):
     return _put(definition, identity, "quests", quest_id,
-                dict(id=quest_id, name=name, desc=desc, status=status), update=update)
+                dict(id=quest_id, name=name, desc=desc, status=status, visible=visible), update=update)
 
 
 def put_map(definition, identity, map_id, first, second, distance_m, *, walls=(), update=False):
@@ -435,19 +453,41 @@ def set_quest_status(data, identity, quest_id, status):
     progress["quests"][quest_id] = status
 
 
-def _allowed(data, rule):
+def transition_options(data, identity):
+    _gm(identity)
+    scene = _definition(data)["scenes"][data["active_scene_id"]]
     progress = data["scenario_progress"]
-    return ((not rule.get("victory") or progress["outcomes"].get(data["active_scene_id"]) == "victory")
-            and ("quest" not in rule or progress["quests"][rule["quest"]] == rule["status"])
-            and rule["to"] not in progress["completed"])
+    result = []
+    for rule in scene["transitions"]:
+        reasons = []
+        if data["combat_active"]:
+            reasons.append("Идёт бой")
+        if progress["finished"]:
+            reasons.append("Сценарий завершён")
+        if rule["to"] in progress["completed"]:
+            reasons.append("Целевая сцена уже завершена")
+        if rule.get("victory") and progress["outcomes"].get(scene["id"]) != "victory":
+            reasons.append("Нужна победа в столкновении")
+        if "quest" in rule and progress["quests"][rule["quest"]] != rule["status"]:
+            quest = data["scenario"]["quests"][rule["quest"]]
+            reasons.append(f'Квест «{quest["name"]}» должен иметь статус «{rule["status"]}»')
+        result.append((rule["to"], reasons))
+    return result
 
 
 def available_transitions(data, identity):
-    _gm(identity)
-    scene = _definition(data)["scenes"][data["active_scene_id"]]
-    if data["combat_active"] or data["scenario_progress"]["finished"]:
+    return [target for target, reasons in transition_options(data, identity) if not reasons]
+
+
+def public_quests(data):
+    if "scenario" not in data:
         return []
-    return [rule["to"] for rule in scene["transitions"] if _allowed(data, rule)]
+    definition = data["scenario"]
+    scene = definition["scenes"][data["active_scene_id"]]
+    status = data["scenario_progress"]["quests"]
+    return [dict(name=definition["quests"][key]["name"], desc=definition["quests"][key]["desc"],
+                 status=status[key])
+            for key in scene["quest_ids"] if definition["quests"][key].get("visible", True)]
 
 
 def _queue_rewards(data, scene, rewards):
@@ -497,17 +537,7 @@ def finish_scenario(data, identity):
     _publish(data, candidate)
 
 
-def start_encounter(data, identity):
-    _gm(identity)
-    definition = _definition(data)
-    scene = definition["scenes"][data["active_scene_id"]]
-    progress = data["scenario_progress"]
-    if (data["combat_active"] or progress["finished"] or scene["id"] in progress["outcomes"]
-            or not scene["opponents"]):
-        raise ValueError("Столкновение недоступно")
-    if any(enemy["hp"] > 0 and enemy.get("side", "Враг") == "Враг" for enemy in data["enemies"]):
-        raise ValueError("Перед столкновением освободи поле от других противников")
-    candidate = deepcopy(data)
+def _place_opponents(candidate, definition, scene):
     enemy_ids = []
     positions = {}
     known_ids = {enemy["id"] for key in ("enemies", "defeated_enemies") for enemy in candidate.get(key, [])}
@@ -523,6 +553,32 @@ def start_encounter(data, identity):
     candidate["next_enemy_id"] = next_id
     ensure_positions(candidate)
     candidate["positions"].update(positions)
+    return enemy_ids
+
+
+def preview_scene(data, identity, definition, scene_id):
+    scene = get_scene(definition, identity, scene_id)
+    candidate = deepcopy(data)
+    candidate.update(scenario=deepcopy(definition), active_scene_id=scene_id, combat_active=False,
+                     enemies=[], turn_order=[], current_turn=0)
+    _configure_scene_map(candidate, scene)
+    ids = _place_opponents(candidate, definition, scene)
+    return candidate, [f"enemy:{key}" for key in ids]
+
+
+
+def start_encounter(data, identity):
+    _gm(identity)
+    definition = _definition(data)
+    scene = definition["scenes"][data["active_scene_id"]]
+    progress = data["scenario_progress"]
+    if (data["combat_active"] or progress["finished"] or scene["id"] in progress["outcomes"]
+            or not scene["opponents"]):
+        raise ValueError("Столкновение недоступно")
+    if any(enemy["hp"] > 0 and enemy.get("side", "Враг") == "Враг" for enemy in data["enemies"]):
+        raise ValueError("Перед столкновением освободи поле от других противников")
+    candidate = deepcopy(data)
+    enemy_ids = _place_opponents(candidate, definition, scene)
     engine.validate_action_state(candidate)
     messages = engine._start_combat(candidate)
     candidate["scenario_progress"]["encounter"] = dict(
@@ -583,9 +639,9 @@ def apply_scenario_operation(path, identity, expected_revision, operation, *args
     data, current_revision = read_state(path)
     if current_revision != expected_revision:
         raise StaleState("Сценарий изменился")
-    if data is None:
+    if data is None and operation is not install_scenario:
         raise ValueError("Кампания не найдена")
-    candidate = engine.migrate_save(data)
+    candidate = engine.migrate_save(data if data is not None else engine.DEFAULT)
     result = operation(candidate, identity, *args)
     new_revision = write_state(path, candidate, expected_revision, engine.migrate_save)
     return result, new_revision
