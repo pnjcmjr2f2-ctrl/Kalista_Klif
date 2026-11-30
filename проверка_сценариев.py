@@ -65,6 +65,17 @@ class ScenarioTests(TestCase):
         draft = adventure()
         data = campaign()
         s.install_scenario(data, GM, draft)
+        import kalista_item_loot as loot
+        import kalista_items as items
+
+        template = items.put_template(data, GM, dict(
+            name="Осколок", description="", category="Сюжетный предмет", slot="", rarity="Обычный",
+            bonuses={}, price=0, min_level=1, stackable=True, abilities=[], resources=[],
+            use_ability=None, charges=0, scaling={}))
+        table = loot.put_table(data, GM, dict(name="Сценарная добыча", rolls=1, empty_weight=1, entries=[
+            dict(item=template, minimum=1, maximum=1, weight=0, guaranteed=True)]))
+        for kind, target in (("templates", "guard"), ("scenes", "fight")):
+            loot.bind_table(data, GM, kind, loot.scene_key(draft["id"], target), table)
         self.assertEqual(s.available_transitions(data, GM), [])
         s.set_quest_status(data, GM, "signal", "Выполнен")
         self.assertEqual(s.available_transitions(data, GM), ["fight"])
@@ -97,6 +108,9 @@ class ScenarioTests(TestCase):
             self.assertEqual(e.participant(data, second)["hp"], 16)
             e.perform_action(data, "character:scout", action, [second])
         e.end_combat(data)
+        draws = loot.catalog(data)["drafts"]
+        self.assertEqual(len(draws), 3)
+        self.assertTrue(all(row["rows"] == {template: 1} and row["status"] == "pending" for row in draws.values()))
         self.assertEqual(data["scenario_progress"]["outcomes"], {"fight": "victory"})
         self.assertTrue(any(row["token"] == "character:scout" and row["xp"] > 0
                             for row in data["last_battle_reward"]["heroes"]))

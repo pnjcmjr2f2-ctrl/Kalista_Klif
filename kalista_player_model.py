@@ -306,7 +306,7 @@ def edit_player_sheet(data, section, values, expected, *, campaign_id=None, char
         notify_change(candidate, token, before_hp, before_mana, rest=section == "rest")
     return candidate
 
-def use_player_item(data, item_id, expected, *, campaign_id=None, character_id=COMPANION_ID, identity=None):
+def use_player_item(data, item_id, expected, *, campaign_id=None, character_id=COMPANION_ID, identity=None, target=None):
     from kalista_engine import record_turn_action
 
     candidate = deepcopy(data)
@@ -320,7 +320,7 @@ def use_player_item(data, item_id, expected, *, campaign_id=None, character_id=C
     if item and "custom_item" in item:
         from kalista_items import use_item
 
-        if not use_item(candidate, identity, character_id, item_id, campaign_id=campaign_id):
+        if not use_item(candidate, identity, character_id, item_id, campaign_id=campaign_id, target=target):
             raise ValueError("Способность предмета не сработала")
         return candidate
     if not item or item['qty']<1 or not item['use']: raise ValueError('Предмет недоступен')

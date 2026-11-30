@@ -103,7 +103,7 @@ def clear_character_widgets(prefix):
             st.session_state.get('_sheet_draft_widgets', {}).pop(key, None)
 
 
-def persist(root,section,values,expected,item_id=None):
+def persist(root,section,values,expected,item_id=None,*,target=None):
     character_id, draft, _, seen_revision = _sheet_scope.get()
     if st.session_state.get('_role') not in ('gm','player'):
         raise ValueError('Нужен вход в программу')
@@ -124,13 +124,16 @@ def persist(root,section,values,expected,item_id=None):
             raise ValueError("Сохранение кампании пустое")
         latest = e.migrate_save(saved if saved is not None else deepcopy(e.DEFAULT))
         _authorize_sheet(latest, character_id)
-        if session_identity(st.session_state).role == "player":
+        is_custom_use = bool(item_id and any(
+            row["id"] == item_id and "custom_item" in row
+            for row in sheet_actor(latest, campaign_id=campaign_id, character_id=character_id)["sheet_profile"]["inventory"]))
+        if is_custom_use or session_identity(st.session_state).role == "player":
             section_revision = st.session_state.get(widget_key("_ps_baseline_" + section) + ":revision", seen_revision)
             if section_revision is not None and section_revision != revision:
                 raise ValueError("Игра обновилась; нажми «Обновить раздел» и повтори правку")
         if item_id:
             candidate = use_player_item(latest, item_id, expected, campaign_id=campaign_id,
-                                        character_id=character_id, identity=session_identity(st.session_state))
+                                        character_id=character_id, identity=session_identity(st.session_state), target=target)
         else:
             candidate = edit_player_sheet(latest, section, values, expected, campaign_id=campaign_id, character_id=character_id)
         candidate=e.migrate_save(candidate)
@@ -140,7 +143,7 @@ def persist(root,section,values,expected,item_id=None):
         candidate['combat_log'].insert(0,label);candidate['combat_log']=candidate['combat_log'][:80]
         try:new_revision=write_state(path,candidate,revision,e.migrate_save)
         except StaleState:
-            if attempt==0:continue
+            if attempt==0 and not is_custom_use:continue
             raise ValueError('Игра обновилась; повтори сохранение')
         if st.session_state['_role']=='gm':
             e.add_history(st.session_state.setdefault('_undo_history',[]),latest,candidate,label)
@@ -150,8 +153,8 @@ def persist(root,section,values,expected,item_id=None):
         st.session_state['_ps_notice']='Сохранено'
         st.rerun()
 
-def commit(root,section,values,expected,item_id=None):
-    try:persist(root,section,values,expected,item_id)
+def commit(root,section,values,expected,item_id=None,*,target=None):
+    try:persist(root,section,values,expected,item_id,target=target)
     except (ValueError,TypeError,KeyError,OSError) as exc:st.error(str(exc))
 
 def refresh_button(root):
@@ -216,6 +219,39 @@ def overview(data,root):
         if st.button('Повысить уровень · +4 свободных очка',key=widget_key('ps_level_up'),disabled=p['level']>=e.MAX_LEVEL):
             values=deepcopy(expected);values['xp']=max(0,values['xp']-e.xp_needed(values['level']));values['level']+=1;values['free_points']+=4;commit(root,'attributes',values,expected)
 
+def custom_consumable(data, root, item, expected):
+    from kalista_ability_ui import _condition_uses_target, _labels
+    from kalista_item_ui import describe_instance
+    from kalista_items import use_problem
+
+    character_id, draft, _, _ = _sheet_scope.get()
+    describe_instance(data, item, active_character(data)["sheet_profile"]["level"])
+    if draft is not None:
+        return
+    identity = session_identity(st.session_state)
+    key = widget_key("ps_use_"+item["id"])
+    ability_id = item["custom_item"]["snapshot"]["use_ability"]
+    target = None
+    if not ability_id:
+        return
+    definition = data["custom_abilities"]["abilities"][ability_id]
+    if (_condition_uses_target(definition["conditions"]) or any(
+            {"target", "selected"}.intersection([effect["target"]] if "target" in effect else definition["targets"])
+            for effect in definition["effects"])):
+        candidates = {token: actor["name"] for token, actor in e.participants(data)
+                      if actor[e.hp_fields(actor)[0]] > 0 and token not in data.get("turn_excluded", ())}
+        valid = {token: name for token, name in candidates.items()
+                 if not use_problem(data, identity, character_id, item["id"], token)}
+        if valid:
+            labels = {None: "Цель не выбрана", **_labels(valid)}
+            target = st.selectbox("Цель расходника", list(labels), format_func=labels.__getitem__, key=key+"_target")
+    problem = use_problem(data, identity, character_id, item["id"], target)
+    if problem:
+        st.caption(problem)
+    if st.button("Применить", key=key, disabled=bool(problem)):
+        commit(root, "inventory", None, expected, item["id"], target=target)
+
+
 def inventory(data,root):
     p=active_character(data)['sheet_profile'];expected=baseline(data,'inventory')
     st.markdown("<div class='main-title' style='font-size:1.6rem'>Инвентарь</div>",unsafe_allow_html=True)
@@ -232,10 +268,8 @@ def inventory(data,root):
             cols[1].write('× '+str(item['qty']))
             if item['desc']:cols[0].caption(item['desc'])
             meta = item.get("custom_item")
-            if meta and meta["snapshot"]["use_ability"]:
-                if cols[2].button('Применить', key=widget_key('ps_use_'+item['id']),
-                                  disabled=item['qty']<1 or _sheet_scope.get()[1] is not None):
-                    commit(root,'inventory',None,expected,item['id'])
+            if meta:
+                custom_consumable(data, root, item, expected)
             elif item['use']:
                 cols[0].caption('Применение: '+{'heal':'лечение','mana':'восстановление маны','shield':'щит'}[item['use']['kind']]+' · '+str(item['use']['value']))
                 if cols[2].button('Применить',key=widget_key('ps_use_'+item['id']),disabled=item['qty']<1 or item['use']['value']<=0 or _sheet_scope.get()[1] is not None):commit(root,'inventory',None,expected,item['id'])
@@ -266,6 +300,9 @@ def equipment(data,root):
     p=active_character(data)['sheet_profile'];expected=baseline(data,'equipment')
     st.markdown("<div class='main-title' style='font-size:1.6rem'>Экипировка</div>",unsafe_allow_html=True)
     st.caption('Бонусы надетых вещей участвуют в характеристиках. Снятые вещи остаются в резерве. Сопротивления указаны в процентах; итог не выше 95%.')
+    from kalista_item_ui import describe_instance, show_sets
+
+    show_sets(data, active_character(data))
     for slot in EQUIPMENT_SLOTS:
         items=[x for x in p['equipment'] if x['equipped'] and x['slot']==slot]
         if not items:
@@ -273,12 +310,16 @@ def equipment(data,root):
         for item in items:
             with st.container(border=True):
                 st.caption(slot);gear_summary(item)
+                if 'custom_item' in item:
+                    describe_instance(data, item, p['level'])
                 with st.expander('Изменить · '+item['name']):gear_form(root,item,expected)
     reserve=[x for x in p['equipment'] if not x['equipped'] or x['slot'] not in EQUIPMENT_SLOTS]
     if reserve:st.markdown('**Резерв и другие ячейки**')
     for item in reserve:
         with st.expander(('🔹 ' if item['equipped'] else '▫️ ')+item['name']):
             if not item['equipped']:show_comparison(data,item,sheet_token(data))
+            if 'custom_item' in item:
+                describe_instance(data, item, p['level'])
             gear_form(root,item,expected)
     with st.expander('Добавить снаряжение в резерв'):gear_form(root,None,expected,'Резерв')
 

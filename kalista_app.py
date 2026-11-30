@@ -134,7 +134,7 @@ def campaign_write(operation, *args, **kwargs):
 def render_campaign_sheet(section, data, *, character_id=COMPANION_ID, draft=False):
     with campaign_operation() as path:
         identity = session_identity(st.session_state)
-        sheet_revision = None
+        sheet_revision = st.session_state.get("_save_revision")
         if identity.role == "player":
             try:
                 if draft:
@@ -1758,6 +1758,12 @@ def render_live_battle():
 
 
 def render_loot(data):
+    if "item_loot" in data:
+        from kalista_item_loot import catalog
+
+        pending_custom = sum(row["status"] == "pending" for row in catalog(data)["drafts"].values())
+        if pending_custom:
+            st.caption(f"Случайная добыча ожидает решения: {pending_custom}. Откройте «Предметы → Таблицы добычи».")
     caster = participant(data, "player")
     batches=data.get('loot_batches',[])
     pending=[r for b in batches for r in b['items'] if not r['recipient'] and not r['discarded']]
@@ -2219,7 +2225,7 @@ with st.sidebar:
         st.session_state.clear();st.rerun()
     # Действия игрока применяются напрямую; очередь согласования больше не используется.
     st.toggle('Режим редактирования',key='_edit_mode',help='Показывает настройки персонажей, сцен и правил.')
-    page=st.radio("Меню",["Обзор","Бой","Отряд","Экипировка","Характеристики","Инвентарь","Заклинания","Квесты","Ведущий","Кубики","Биография","Сценарий","Способности","Управление кампаниями"],label_visibility="collapsed", key="page")
+    page=st.radio("Меню",["Обзор","Бой","Отряд","Экипировка","Характеристики","Инвентарь","Заклинания","Квесты","Ведущий","Кубики","Биография","Сценарий","Способности","Предметы","Управление кампаниями"],label_visibility="collapsed", key="page")
     st.divider()
     if editing() and page != "Управление кампаниями":
         if st.button("💾 Сохранить",use_container_width=True):
@@ -2252,23 +2258,37 @@ if page == 'Управление кампаниями':
     st.stop()
 
 
-if page == "Способности":
-    def commit_ability_change(writer, revision, *args, **kwargs):
-        if has_pending_changes():
-            raise ValueError("Сначала сохраните или отмените незавершённые изменения кампании")
-        result = campaign_write(writer, session_identity(st.session_state), revision, *args, **kwargs)
-        latest = load()
-        recalc(latest)
-        st.session_state["data"] = latest
-        st.session_state["_committed_data"] = deepcopy(latest)
+def commit_catalog_change(writer, revision, *args, **kwargs):
+    if has_pending_changes():
+        raise ValueError("Сначала сохраните или отмените незавершённые изменения кампании")
+    result = campaign_write(writer, session_identity(st.session_state), revision, *args, **kwargs)
+    latest = load()
+    recalc(latest)
+    st.session_state["data"] = latest
+    st.session_state["_committed_data"] = deepcopy(latest)
+    return result
+
+
+if page == "Предметы":
+    from kalista_item_ui import render as render_items
+    from kalista_items import write_item_operation
+
+    def commit_item(revision, operation, *args, **kwargs):
+        result, _ = commit_catalog_change(write_item_operation, revision, operation, *args, **kwargs)
         return result
 
+    render_items(data, session_identity(st.session_state), st.session_state["_active_campaign"].campaign_id,
+                 st.session_state["_save_revision"], commit_item)
+    st.stop()
+
+
+if page == "Способности":
     def commit_ability(revision, operation, *args, **kwargs):
-        result, _ = commit_ability_change(write_ability_operation, revision, operation, *args, **kwargs)
+        result, _ = commit_catalog_change(write_ability_operation, revision, operation, *args, **kwargs)
         return result
 
     def commit_resource_event(revision, operation, *args):
-        commit_ability_change(operation, revision, *args)
+        commit_catalog_change(operation, revision, *args)
 
     ability_ui.render_gm(data, session_identity(st.session_state), st.session_state["_active_campaign"].campaign_id,
                          st.session_state["_save_revision"], commit_ability, commit_resource_event)

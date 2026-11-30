@@ -506,11 +506,20 @@ def _queue_rewards(data, scene, rewards):
     batches.append(dict(battle_id=ident, items=rows))
 
 
+def _queue_item_loot(data, scene_id):
+    if "item_loot" in data:
+        from kalista_item_loot import queue_reward, scene_key
+
+        key = scene_key(data["scenario"]["id"], scene_id)
+        queue_reward(data, "scenes", key, key)
+
+
 def _complete_scene(data):
     scene = data["scenario"]["scenes"][data["active_scene_id"]]
     progress = data["scenario_progress"]
     if not scene["opponents"]:
         _queue_rewards(data, scene, scene["rewards"])
+        _queue_item_loot(data, scene["id"])
     if scene["id"] not in progress["completed"]:
         progress["completed"].append(scene["id"])
 
@@ -546,6 +555,10 @@ def _place_opponents(candidate, definition, scene):
         enemy = deepcopy(definition["enemies"][placement["template"]])
         enemy.update(id=next_id, effects=[], dots=[], side="Враг", scenario_scene_id=scene["id"])
         candidate["enemies"].append(enemy)
+        if "item_loot" in candidate:
+            from kalista_item_loot import bind_spawn
+
+            bind_spawn(candidate, definition["id"], placement["template"], next_id)
         enemy_ids.append(next_id)
         if "position" in placement:
             positions[f"enemy:{next_id}"] = point(placement["position"])
@@ -633,6 +646,7 @@ def encounter_result(data):
     progress["encounter"] = None
     if won:
         _queue_rewards(data, encounter["reward_scene"], encounter["rewards"])
+        _queue_item_loot(data, encounter["scene"])
 
 
 def apply_scenario_operation(path, identity, expected_revision, operation, *args):

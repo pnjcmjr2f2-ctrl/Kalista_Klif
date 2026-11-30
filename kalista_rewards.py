@@ -61,5 +61,10 @@ def settle_rewards(data):
             recalc_player(target, owner=equipment_owner(data, token), data=data)
         summary['heroes'].append(dict(token=token,name=member['name'],xp=amount,level_before=before,level_after=character['level'],free_points=gained*4,details=details))
     roll_battle_loot(data,state,fallen)
+    if "item_loot" in data:
+        from kalista_item_loot import queue_reward
+
+        for enemy in fallen:
+            queue_reward(data, "enemies", str(enemy["id"]), f'{state["id"]}:{enemy["id"]}')
     state['settled']=True;data['last_battle_reward']=summary
     return summary

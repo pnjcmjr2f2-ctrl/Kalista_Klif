@@ -153,15 +153,30 @@ def _condition(data, node, owner, event):
     return value is not None and COMPARISONS[node["op"]](value, node["value"])
 
 
-def _eligible(data, owner, definition, event, assigned):
+def _source_limit(data, actor, ident, definition, assigned, source):
+    entries = [assigned]
+    if ident and "custom_items" in data and not (source or "").startswith("consume:"):
+        entries.extend(entry for _, key, entry in _sources(data, actor, inactive=True)
+                       if key == ident and entry is not assigned)
+    if any(entry["cooldown_left"] for entry in entries):
+        return "Способность на перезарядке"
+    capacity = definition["charges"]
+    if capacity and sum(capacity - entry["charges_left"] for entry in entries) >= capacity:
+        return "Закончились заряды"
+    if any(sum(entry["uses"][scope] for entry in entries) >= maximum
+           for scope, maximum in definition["limits"].items()):
+        return "Достигнут лимит применений"
+    return None
+
+
+def _eligible(data, owner, definition, event, assigned, *, source=None):
     actor = e.participant(data, owner)
     can_act = _alive(actor) or (event.get("trigger") == "death" and event.get("target") == owner)
     return (assigned is not None and can_act
             and (definition["activation"] == "passive" or not any(
                 item["kind"] in {"fear", "freeze"} for item in actor.get("effects", ())))
             and assigned["enabled"] and definition["enabled"]
-            and not assigned["cooldown_left"] and (not definition["charges"] or assigned["charges_left"])
-            and all(assigned["uses"][scope] < maximum for scope, maximum in definition["limits"].items())
+            and not _source_limit(data, actor, event.get("_assigned_ability"), definition, assigned, source)
             and all((_balance(data, actor, key) or {}).get("current", 0) >= cost
                     for key, cost in definition["costs"].items())
             and _condition(data, definition["conditions"], owner, event))
@@ -293,7 +308,7 @@ def _run(data, owner, ident, definition, event, assigned, *, manual=False, sourc
     chain = _chain.get()
     key = (owner, ident)
     event = dict(event, _assigned_ability=ident, _assigned_entry=assigned)
-    if key in chain["used"] or not _eligible(data, owner, definition, event, assigned):
+    if key in chain["used"] or not _eligible(data, owner, definition, event, assigned, source=source):
         if manual:
             raise ValueError("Способность сейчас недоступна")
         return False
@@ -859,12 +874,9 @@ def _activation(data, identity, character_id, ability_id, target, *, item=None):
         raise ValueError("У персонажа 0 HP")
     if not entry["enabled"] or not definition["enabled"]:
         raise ValueError("Способность отключена")
-    if entry["cooldown_left"]:
-        raise ValueError("Способность на перезарядке")
-    if definition["charges"] and not entry["charges_left"]:
-        raise ValueError("Закончились заряды")
-    if any(entry["uses"][key] >= cap for key, cap in definition["limits"].items()):
-        raise ValueError("Достигнут лимит применений")
+    problem = _source_limit(data, actor, ability_id, definition, entry, source)
+    if problem:
+        raise ValueError(problem)
     if any((_balance(data, actor, key) or {}).get("current", 0) < cost
            for key, cost in definition["costs"].items()):
         raise ValueError("Не хватает ресурса")

@@ -626,6 +626,10 @@ def validate_current_save(data):
         from kalista_items import validate_items
 
         validate_items(data)
+        if "item_loot" in data:
+            from kalista_item_loot import validate
+
+            validate(data)
     if ("custom_abilities" in data or "custom_ability_state" in data
             or any({"custom_abilities", "custom_ability_state"} & actor.keys()
                    for actor in data["characters"].values())):

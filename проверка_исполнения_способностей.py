@@ -431,6 +431,13 @@ class RuntimeTests(TestCase):
         self.assertEqual(counters[winner]["cooldown_left"], 3)
         self.assertEqual(self.hp("enemy:1"), 195)
         e.end_combat(self.game)
+        items.equip_item(self.game, PLAYER, hero, winner, equipped=False)
+        alternative, = [entry for source, key, entry in r._sources(self.game, self.actor(token)) if key == "answer"]
+        self.assertEqual(alternative["charges_left"], 2)
+        self.assertEqual(r._source_limit(self.game, self.actor(token), "answer",
+                                        self.game[a.COMPONENT]["abilities"]["answer"], alternative, f"item:{other}"),
+                         "Способность на перезарядке")
+        items.equip_item(self.game, PLAYER, hero, winner)
         items.equip_item(self.game, PLAYER, hero, instance, equipped=False)
         with self.assertRaisesRegex(ValueError, "не назначен"):
             r._resource(self.game, token, "rage", 1)
@@ -544,6 +551,165 @@ class RuntimeTests(TestCase):
             self.assertEqual(e.participant(cold, token)["armor"], 25)
             self.assertFalse(list(items.ability_sources(cold, e.participant(cold, token))))
             self.assertEqual(restore_snapshot(path, snap, current, e.migrate_save), self.game)
+
+    def test_item_catalog_streamlit_and_rewards(self):
+        from shutil import copyfile
+        from streamlit.testing.v1 import AppTest
+        import kalista_item_loot as loot
+        import kalista_items as items
+        from проверка_авторизации import access
+
+        hero, token = self.register_test_actor(self.game, "catalog")
+        self.put("draught", "active", "manual",
+                 [dict(id="aid", kind="heal", value=8, target="selected")],
+                 targets=["selected"], counts_action=False)
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            script = root / "kalista_app.py"
+            save = root / "kalista_save.json"
+            copyfile(Path(__file__).with_name(script.name), script)
+            write_state(save, self.game, revision(""), e.migrate_save)
+
+            def run(app):
+                app.run()
+                self.assertFalse(list(app.exception), list(app.exception))
+
+            def widget(app, kind, label):
+                return next(row for row in getattr(app, kind) if row.label == label)
+
+            def click(app, label):
+                button = widget(app, "button", label)
+                self.assertFalse(button.disabled, label)
+                button.click()
+                run(app)
+                self.assertFalse(list(app.error), [row.value for row in app.error])
+
+            def client(login, password):
+                app = AppTest.from_file(str(script), default_timeout=25)
+                app.secrets["access"] = access()
+                run(app)
+                app.selectbox(key="account_login").set_value(login)
+                app.text_input(key="account_password").set_value(password)
+                click(app, "Войти")
+                return app
+
+            def gm_field(kind, label):
+                return widget(gm, kind, label)
+
+            def view(value):
+                gm_field("selectbox", "Каталог").set_value(value)
+                run(gm)
+
+            gm = client("Ведущий", "gm-test")
+            gm.radio(key="page").set_value("Предметы")
+            run(gm)
+            gm_field("text_input", "Название предмета").set_value("Перстень испытаний")
+            gm_field("selectbox", "Категория").set_value("Артефакт")
+            run(gm)
+            gm_field("selectbox", "Ячейка экипировки").set_value("Кольцо 1")
+            run(gm)
+            gm_field("multiselect", "Особые свойства").set_value(["draught"])
+            gm_field("multiselect", "Характеристики").set_value(["Броня"])
+            run(gm)
+            gm_field("number_input", "Броня").set_value(2.)
+            gm_field("selectbox", "Масштабирование").set_value("linear")
+            run(gm)
+            gm_field("number_input", "Прибавка за шаг").set_value(1.)
+            click(gm, "Сохранить шаблон")
+            state, _ = load_current_state(save)
+            ring, = state[items.CATALOG]["templates"]
+            self.assertEqual(items.preview_template(state, GM, ring, 10)["Броня"], 11)
+            gm_field("multiselect", "Получатели").set_value([hero])
+            run(gm)
+            click(gm, "Выдать предмет")
+            gm_field("selectbox", "Шаблон предмета").set_value("")
+            run(gm)
+            gm_field("text_input", "Название предмета").set_value("Настой")
+            gm_field("selectbox", "Категория").set_value("Расходник")
+            run(gm)
+            gm_field("selectbox", "Способность расходника").set_value("draught")
+            click(gm, "Сохранить шаблон")
+            state, _ = load_current_state(save)
+            potion, = set(state[items.CATALOG]["templates"]) - {ring}
+            view("sets")
+            gm_field("text_input", "Название комплекта").set_value("Печати")
+            gm_field("multiselect", "Части комплекта").set_value([ring])
+            run(gm)
+            gm_field("multiselect", "Пороги надетых частей").set_value([1])
+            click(gm, "Сохранить комплект")
+
+            view("loot")
+            gm_field("text_input", "Название таблицы").set_value("Добыча дозорного")
+            gm_field("selectbox", "Предмет добычи").set_value(potion)
+            click(gm, "Сохранить таблицу")
+            state, _ = load_current_state(save)
+            table, = loot.catalog(state)["tables"]
+            gm_field("selectbox", "Таблица добычи").set_value(table)
+            run(gm)
+            click(gm, "Бросить добычу")
+            gm_field("selectbox", "Получатель добычи").set_value(hero)
+            click(gm, "Подтвердить добычу")
+            state, rev = load_current_state(save)
+            actor = e.participant(state, token)
+            item, = actor["sheet_profile"]["inventory"]
+            source, = loot.catalog(state)["drafts"]
+            self.assertEqual(loot.catalog(state)["drafts"][source]["status"], "issued")
+            with self.assertRaises(ValueError):
+                items.write_item_operation(save, GM, rev, loot.resolve, source, recipient=hero)
+            with self.assertRaises(ValueError):
+                items.write_item_operation(save, PLAYER, rev, loot.roll_table, table)
+            self.assertEqual(load_current_state(save)[1], rev)
+            loot.bind_table(state, GM, "enemies", "1", table)
+            e.set_initiative(state, token, 999)
+            new_revision = write_state(save, state, rev, e.migrate_save)
+            with self.assertRaises(StaleState):
+                items.write_item_operation(save, GM, rev, loot.roll_table, table)
+            self.assertEqual(load_current_state(save)[1], new_revision)
+            player = client("Игрок · Шеогарат", "old-test")
+            self.assertNotIn("Предметы", player.radio(key="player_section").options)
+            player.radio(key="player_section").set_value("Снаряжение")
+            run(player)
+            player.selectbox(key="player_controlled_token").set_value(token)
+            run(player)
+            click(player, "Надеть")
+            self.assertTrue(any("Активен" in row.value for row in player.markdown))
+            state, rev = load_current_state(save)
+            self.assertEqual(len(list(items.set_bonuses(state, e.participant(state, token)))), 1)
+            e.start_combat(state)
+            actor = e.participant(state, token)
+            actor["hp"] -= 12
+            previous = actor["hp"]
+            write_state(save, state, rev, e.migrate_save)
+            player.radio(key="player_section").set_value("Инвентарь")
+            run(player)
+            player.selectbox(key="player_controlled_token").set_value(token)
+            run(player)
+            self.assertTrue(widget(player, "button", "Применить").disabled)
+            widget(player, "selectbox", "Цель расходника").set_value(token)
+            run(player)
+            click(player, "Применить")
+            state, rev = load_current_state(save)
+            actor = e.participant(state, token)
+            self.assertEqual(actor["hp"], previous + 8)
+            self.assertEqual(actor["sheet_profile"]["inventory"][0]["qty"], 0)
+            state["enemies"][0]["hp"] = 0
+            e.end_combat(state)
+            self.assertEqual(sum(row["status"] == "pending" for row in loot.catalog(state)["drafts"].values()), 1)
+            write_state(save, state, rev, e.migrate_save)
+            cold = client("Ведущий", "gm-test")
+            cold.radio(key="page").set_value("Предметы")
+            run(cold)
+            self.assertEqual(load_current_state(save)[0][loot.KEY], state[loot.KEY])
+            exported = root / "export.json"
+            exported.write_bytes(save.read_bytes())
+            self.assertEqual(load_current_state(exported)[0][loot.KEY], state[loot.KEY])
+            snapshot = create_snapshot(save)
+            pending, = [key for key, draw in loot.catalog(state)["drafts"].items() if draw["status"] == "pending"]
+            _, rev = load_current_state(save)
+            _, discarded = items.write_item_operation(save, GM, rev, loot.resolve, pending)
+            self.assertEqual(loot.catalog(load_current_state(save)[0])["drafts"][pending]["status"], "discarded")
+            restore_snapshot(save, snapshot, discarded, e.migrate_save)
+            self.assertEqual(load_current_state(save)[0][loot.KEY], state[loot.KEY])
 
     def test_streamlit_constructor_and_player_activation(self):
         from shutil import copyfile

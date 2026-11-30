@@ -145,6 +145,9 @@ def player_view(section,data,root,commit, *, token, snapshot, widget_key):
     elif section=='Заклинания и способности':show_book(a['actions'])
     elif section=='Снаряжение':
         from kalista_player_model import EQUIPMENT_SLOTS
+        from kalista_item_ui import describe_instance, show_sets
+
+        show_sets(data, a)
         with st.container(key=widget_key('equipment_cards_ally')):
             columns=st.columns(2)
         for slot_index,slot in enumerate(EQUIPMENT_SLOTS):
@@ -156,7 +159,10 @@ def player_view(section,data,root,commit, *, token, snapshot, widget_key):
                     if not items:st.caption('Свободная ячейка')
                     for x in items:
                         gear_summary(x)
-                        with st.expander('Все свойства · '+x['name']):show_gear(x)
+                        with st.expander('Все свойства · '+x['name']):
+                            show_gear(x)
+                            if 'custom_item' in x:
+                                describe_instance(data, x, p['level'])
         with st.expander('Резерв'):
             from copy import deepcopy
             for x in p['equipment']:
@@ -164,6 +170,8 @@ def player_view(section,data,root,commit, *, token, snapshot, widget_key):
                     gear_summary(x)
                     with st.expander('Свойства и сравнение · '+x['name']):
                         show_gear(x);show_comparison(data,x,token)
+                        if 'custom_item' in x:
+                            describe_instance(data, x, p['level'])
                     if x['slot'] in EQUIPMENT_SLOTS and st.button('Надеть',key=widget_key('ps_reserve_equip_'+x['id'])):
                         expected=snapshot(data,'equipment');values=deepcopy(expected)
                         for old in values:
@@ -178,7 +186,11 @@ def player_view(section,data,root,commit, *, token, snapshot, widget_key):
                 cols=st.columns([4,1]);cols[0].write(f"**{x['name']}** × {x['qty']}")
                 cols[0].markdown(rarity_badge(x),unsafe_allow_html=True)
                 inventory_details(x)
-                if x.get('use') and cols[1].button('Применить',key=widget_key('ps_view_use_'+x['id']),disabled=x['qty']<=0 or x['use']['value']<=0):commit(root,'inventory',None,expected,x['id'])
+                if 'custom_item' in x:
+                    from kalista_player_ui import custom_consumable
+
+                    custom_consumable(data, root, x, expected)
+                elif x.get('use') and cols[1].button('Применить',key=widget_key('ps_view_use_'+x['id']),disabled=x['qty']<=0 or x['use']['value']<=0):commit(root,'inventory',None,expected,x['id'])
     elif section=='Квесты':
         for x in p['quests']:
             with st.expander(x['name']+' · '+x['status']):

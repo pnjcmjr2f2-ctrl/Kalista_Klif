@@ -100,7 +100,8 @@ def _template(data, row):
 
 
 def _set(data, row):
-    abilities._object(row, {"name", "parts", "tiers"}, "Комплект")
+    abilities._object(row, {"name", "parts", "tiers"}, "Комплект", {"description"})
+    abilities._text(row.get("description", ""), "Описание комплекта")
     abilities._text(row["name"], "Название комплекта", required=True)
     templates = _catalog(data)["templates"]
     _refs(row["parts"], templates, "Части комплекта")
@@ -380,6 +381,26 @@ def grant_item(data, identity, character_id, template_id, *, quantity=1, campaig
                           create_instance(data, identity, template_id, quantity=quantity), campaign_id=campaign_id)
 
 
+def grant_items(data, identity, character_ids, quantities):
+    """Issue a batch through the same instance factory and publish once."""
+    abilities._gm(identity)
+    _outside(data)
+    if not character_ids or len(character_ids) != len(set(character_ids)):
+        raise ValueError("Выберите получателей")
+    candidate = deepcopy(data)
+    for character_id in character_ids:
+        actor = _sheet(candidate, character_id)
+        for template, quantity in quantities.items():
+            abilities._integer(quantity, "Количество", 1, 100)
+            records = _catalog(candidate)["templates"]
+            abilities._reference(template, records, "Шаблон")
+            stackable = records[template]["stackable"]
+            for _ in range(1 if stackable else quantity):
+                item = create_instance(candidate, identity, template, quantity=quantity if stackable else 1)
+                actor["sheet_profile"]["equipment" if "slot" in item else "inventory"].append(item)
+    _publish(data, candidate)
+
+
 def grant_instance(data, identity, character_id, instance, *, campaign_id=None):
     abilities._gm(identity)
     _outside(data)
@@ -498,7 +519,9 @@ def write_item_operation(path, identity, expected_revision, operation, *args, **
     from kalista_engine import migrate_save
     from kalista_storage import StaleState, read_state, write_state
 
-    if operation not in (put_template, copy_template, put_set, grant_item, grant_instance, merge_stacks, configure_instance, equip_item, use_item):
+    import kalista_item_loot as loot
+
+    if operation not in (loot.put_table, loot.bind_table, loot.roll_table, loot.resolve, grant_items, put_template, copy_template, put_set, grant_item, grant_instance, merge_stacks, configure_instance, equip_item, use_item):
         raise ValueError("Неизвестная операция с предметом")
     saved, revision = read_state(path)
     if revision != expected_revision:
@@ -529,6 +552,39 @@ def _controller(data, identity, character_id):
     require_character(data, identity, character_id)
 
 
+def _usable_item(data, character_id, item_id, campaign_id):
+    actor = _sheet(data, character_id, campaign_id)
+    item = _find(actor, item_id, "inventory")
+    meta = item[INSTANCE]
+    spec = meta["snapshot"]
+    if (spec["use_ability"] is None or item["qty"] < 1 or _level(actor) < spec["min_level"]
+            or (spec["charges"] and not meta["charges_left"])):
+        raise ValueError("Предмет недоступен: проверьте количество, уровень и заряды")
+    return item
+
+
+def _check_target(data, target):
+    if target is not None:
+        from kalista_engine import hp_fields, participant
+
+        actor = participant(data, target)
+        if actor is None or actor[hp_fields(actor)[0]] <= 0 or target in data.get("turn_excluded", ()):
+            raise ValueError("Выбранная цель расходника недоступна")
+
+
+def use_problem(data, identity, character_id, item_id, target=None):
+    from kalista_ability_runtime import _activation
+
+    try:
+        _controller(data, identity, character_id)
+        _check_target(data, target)
+        item = _usable_item(data, character_id, item_id, None)
+        _activation(data, identity, character_id, item[INSTANCE]["snapshot"]["use_ability"], target, item=item)
+    except ValueError as exc:
+        return str(exc)
+    return None
+
+
 def use_item(data, identity, character_id, item_id, *, target=None, campaign_id=None):
     from kalista_ability_runtime import _activate, atomic
 
@@ -536,14 +592,11 @@ def use_item(data, identity, character_id, item_id, *, target=None, campaign_id=
 
     @atomic
     def apply(candidate):
-        actor = _sheet(candidate, character_id, campaign_id)
-        item = _find(actor, item_id, "inventory")
+        _check_target(candidate, target)
+        item = _usable_item(candidate, character_id, item_id, campaign_id)
         meta = item[INSTANCE]
         spec = meta["snapshot"]
         ability_id = spec["use_ability"]
-        if (ability_id is None or item["qty"] < 1 or _level(actor) < spec["min_level"]
-                or (spec["charges"] and not meta["charges_left"])):
-            raise ValueError("Предмет недоступен для использования")
         if not _activate(candidate, identity, character_id, ability_id, target, item=item):
             return False
         if spec["charges"]:
