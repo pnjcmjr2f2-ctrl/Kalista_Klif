@@ -382,9 +382,24 @@ def render_battle_header(data):
     resources=f"HP {active[hp]}/{active[maximum]}"+(f" · MP {active['mana_current']}/{active['mana_max']}" if active.get('mana_max') else '')
     budget=f"Действия {max(0,2-used)}/2 · перемещение "+('использовано' if active.get('movement_used') else 'доступно')
     def start():
-        campaign_write(create_snapshot, 'before-battle')
-        for message in start_combat(data):log(message)
-        persist_and_rerun('Начало боя')
+        try:
+            if "scenario" in data:
+                from kalista_scenarios import start_encounter
+
+                candidate = deepcopy(data)
+                messages = start_encounter(candidate, session_identity(st.session_state))
+                campaign_write(create_snapshot, 'before-battle')
+                for message in messages:
+                    log(message, data=candidate)
+                if commit_current('Начало столкновения', candidate=candidate):
+                    st.rerun()
+                return
+            campaign_write(create_snapshot, 'before-battle')
+            for message in start_combat(data):
+                log(message)
+            persist_and_rerun('Начало боя')
+        except (OSError, ValueError) as exc:
+            st.error(str(exc))
     with st.container(key='battle_header'):
         with st.container(key='battle_top'):
             left,right=st.columns([4,1])
@@ -1407,6 +1422,39 @@ def render_npc_editor(data):
             delete_npc(data, npc_id); persist_and_rerun(f"Удалён NPC: {npc['name']}")
 
 
+def render_scenario_progress(data):
+    from kalista_scenarios import available_transitions, finish_scenario, transition
+
+    identity = session_identity(st.session_state)
+    scene = scene_record(data, data["active_scene_id"])
+    st.subheader(scene["name"])
+    if scene["summary"]:
+        st.markdown(scene["summary"])
+    if scene["gm_notes"]:
+        st.write(scene["gm_notes"])
+    if data["scenario_progress"]["finished"]:
+        st.success("Сценарий завершён")
+        return
+    if data["combat_active"]:
+        return
+    try:
+        for scene_id in available_transitions(data, identity):
+            name = scene_record(data, scene_id)["name"]
+            if st.button("Перейти · " + name, key=f"scenario_transition:{scene_id}"):
+                candidate = deepcopy(data)
+                transition(candidate, identity, scene_id)
+                if commit_current("Переход сценария: " + name, candidate=candidate):
+                    st.rerun()
+        if not data["scenario"]["scenes"][scene["id"]]["transitions"]:
+            if st.button("Завершить сценарий", key="scenario_finish"):
+                candidate = deepcopy(data)
+                finish_scenario(candidate, identity)
+                if commit_current("Сценарий завершён", candidate=candidate):
+                    st.rerun()
+    except ValueError as exc:
+        st.error(str(exc))
+
+
 def render_gm(data):
     st.markdown("<div class='main-title' style='font-size:1.6rem'>Стол ведущего</div>", unsafe_allow_html=True)
     history = undo_entries(active_save_path())
@@ -1419,8 +1467,17 @@ def render_gm(data):
     if section == 'Сцены':
         from kalista_map_library_ui import render_scene_map
         render_scene_map(data,'gm_scene_location')
-        render_scene_editor(data)
-    elif section == 'NPC': render_npc_editor(data)
+        if "scenario" in data:
+            render_scenario_progress(data)
+        else:
+            render_scene_editor(data)
+    elif section == 'NPC':
+        if "scenario" in data:
+            st.info("NPC сценария редактируются через API.")
+            for npc in data["npcs"]:
+                st.write(npc["name"])
+        else:
+            render_npc_editor(data)
     elif section == 'Карты':
         from kalista_map_library_ui import render_map_hub
         render_map_hub(data,persist_and_rerun)

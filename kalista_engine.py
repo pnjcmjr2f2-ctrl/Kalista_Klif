@@ -617,6 +617,10 @@ def validate_current_save(data):
     if not caster["name"].strip():
         raise ValueError("Нужно имя Калисты")
     validate_campaign(data)
+    if "scenario" in data or "scenario_progress" in data:
+        from kalista_scenarios import validate_scenario
+
+        validate_scenario(data)
     for token, target in participants(data) + [
         ("npc:" + npc["id"], npc["combat"]) for npc in data["npcs"]
     ]:
@@ -1489,6 +1493,12 @@ def effective_crit_chance(data):
 
 
 def start_combat(data):
+    if "scenario" in data:
+        raise ValueError("Запусти столкновение текущей сцены")
+    return _start_combat(data)
+
+
+def _start_combat(data):
     data["recent_actions"]=[]
     begin_rewards(data)
     for _,target in participants(data):
@@ -1505,6 +1515,10 @@ def start_combat(data):
 
 def _end_combat(data):
     reward=settle_rewards(data)
+    if "scenario_progress" in data:
+        from kalista_scenarios import encounter_result
+
+        encounter_result(data)
     data["combat_active"] = False
     for _,target in participants(data):
         target['eye_damage_boost']=False;target['defensive_stance']=False;target['movement_used']=False
@@ -1678,6 +1692,12 @@ def create_npc(data, name, role=''):
 
 
 def activate_scene(data, scene_id):
+    if "scenario" in data:
+        raise ValueError("Используй переходы сценария")
+    _activate_scene(data, scene_id)
+
+
+def _activate_scene(data, scene_id):
     scene = scene_record(data, scene_id)
     if scene is None: raise ValueError('Сцена больше не существует')
     for other in data['scenes']:
@@ -1917,7 +1937,9 @@ def validate_action_state(data):
         for key in ('destination','area_center'):
             if request.get(key) is not None:point(request[key])
         request_ids.add(request['id'])
-    for token, target in participants(data) + [('npc:'+npc['id'],npc['combat']) for npc in data['npcs']]:
+    # Scenario NPCs are descriptions; their combat instances live in the roster or enemies.
+    scene_npcs = [] if "scenario" in data else [('npc:'+npc['id'], npc['combat']) for npc in data['npcs']]
+    for token, target in participants(data) + scene_npcs:
         if 'mana_current' in target or 'mana_max' in target:
             nonnegative_int(target.get('mana_current',-1),'Мана участника')
             nonnegative_int(target.get('mana_max',-1),'Максимум маны участника')
