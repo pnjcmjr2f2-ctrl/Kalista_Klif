@@ -469,16 +469,27 @@ def revise_scenario(data, identity, definition):
     _publish(data, candidate)
 
 
-def set_quest_status(data, identity, quest_id, status):
+def set_quest_status(data, identity, quest_id, status, override=False):
     _gm(identity)
     _definition(data)
     progress = data["scenario_progress"]
     if not _valid_id(quest_id) or quest_id not in progress["quests"] or status not in STATUSES or progress["finished"]:
         raise ValueError("Некорректное изменение квеста")
-    progress["quests"][quest_id] = status
+    if "economy" not in data:
+        progress["quests"][quest_id] = status
+        return
+    from kalista_economy import scenario_allowed, scenario_rewards
+
+    if not override and not scenario_allowed(data, "quest", quest_id):
+        raise ValueError("Требуется репутация для квеста")
+    candidate = deepcopy(data)
+    candidate["scenario_progress"]["quests"][quest_id] = status
+    if status == "Выполнен":
+        scenario_rewards(candidate, identity, "quest", quest_id)
+    _publish(data, candidate)
 
 
-def transition_options(data, identity):
+def transition_options(data, identity, override=False):
     _gm(identity)
     scene = _definition(data)["scenes"][data["active_scene_id"]]
     progress = data["scenario_progress"]
@@ -496,23 +507,33 @@ def transition_options(data, identity):
         if "quest" in rule and progress["quests"][rule["quest"]] != rule["status"]:
             quest = data["scenario"]["quests"][rule["quest"]]
             reasons.append(f'Квест «{quest["name"]}» должен иметь статус «{rule["status"]}»')
+        if "economy" in data and not override:
+            from kalista_economy import scenario_allowed
+
+            if not scenario_allowed(data, "transition", scene["id"], rule["to"]):
+                reasons.append("Требуется репутация для перехода")
         result.append((rule["to"], reasons))
     return result
 
 
-def available_transitions(data, identity):
-    return [target for target, reasons in transition_options(data, identity) if not reasons]
+def available_transitions(data, identity, override=False):
+    return [target for target, reasons in transition_options(data, identity, override) if not reasons]
 
 
-def public_quests(data):
+def public_quests(data, character=None):
     if "scenario" not in data:
         return []
     definition = data["scenario"]
     scene = definition["scenes"][data["active_scene_id"]]
     status = data["scenario_progress"]["quests"]
+    keys = [key for key in scene["quest_ids"] if definition["quests"][key].get("visible", True)]
+    if "economy" in data:
+        from kalista_economy import scenario_links, allows
+
+        keys = [key for key in keys if all(allows(data, character, row.get("gate"))
+                                           for _, row in scenario_links(data, "quest", key))]
     return [dict(name=definition["quests"][key]["name"], desc=definition["quests"][key]["desc"],
-                 status=status[key])
-            for key in scene["quest_ids"] if definition["quests"][key].get("visible", True)]
+                 status=status[key]) for key in keys]
 
 
 def _queue_rewards(data, scene, rewards):
@@ -539,7 +560,7 @@ def _queue_item_loot(data, scene_id):
         queue_reward(data, "scenes", key, key)
 
 
-def _complete_scene(data):
+def _complete_scene(data, identity):
     scene = data["scenario"]["scenes"][data["active_scene_id"]]
     progress = data["scenario_progress"]
     if not scene["opponents"]:
@@ -547,13 +568,21 @@ def _complete_scene(data):
         _queue_item_loot(data, scene["id"])
     if scene["id"] not in progress["completed"]:
         progress["completed"].append(scene["id"])
+        if "economy" in data:
+            from kalista_economy import scenario_rewards
+
+            scenario_rewards(data, identity, "scene", scene["id"])
 
 
-def transition(data, identity, scene_id):
-    if scene_id not in available_transitions(data, identity):
+def transition(data, identity, scene_id, override=False):
+    if scene_id not in available_transitions(data, identity, override):
         raise ValueError("Переход недоступен")
     candidate = deepcopy(data)
-    _complete_scene(candidate)
+    _complete_scene(candidate, identity)
+    if "economy" in candidate:
+        from kalista_economy import scenario_rewards
+
+        scenario_rewards(candidate, identity, "transition", candidate["active_scene_id"], scene_id)
     _activate(candidate, scene_id)
     _publish(data, candidate)
 
@@ -566,7 +595,7 @@ def finish_scenario(data, identity):
             or scene["opponents"] and progress["outcomes"].get(scene["id"]) != "victory"):
         raise ValueError("Сценарий пока нельзя завершить")
     candidate = deepcopy(data)
-    _complete_scene(candidate)
+    _complete_scene(candidate, identity)
     candidate["scenario_progress"]["finished"] = True
     _publish(data, candidate)
 

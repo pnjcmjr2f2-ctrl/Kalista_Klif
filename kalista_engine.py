@@ -641,6 +641,10 @@ def validate_current_save(data):
         from kalista_items import validate_items
 
         validate_items(data)
+        if "economy" in data:
+            from kalista_economy import validate as validate_economy
+
+            validate_economy(data)
         if ("enemy_templates" in data or "scenario" in data
                 or any({"enemy_template_state", "enemy_catalog_gear", "custom_ability_state"} & row.keys()
                        for row in data["enemies"] + data.get("defeated_enemies", []))):

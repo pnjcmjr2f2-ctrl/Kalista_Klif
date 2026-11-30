@@ -131,6 +131,18 @@ def persist(root,section,values,expected,item_id=None,*,target=None):
             section_revision = st.session_state.get(widget_key("_ps_baseline_" + section) + ":revision", seen_revision)
             if section_revision is not None and section_revision != revision:
                 raise ValueError("Игра обновилась; нажми «Обновить раздел» и повтори правку")
+        if "economy" in latest and not item_id:
+            if section == "inventory":
+                inventory_before = sheet_snapshot(latest, "inventory", campaign_id=campaign_id, character_id=character_id)
+                if values["currency"] != inventory_before["currency"]:
+                    raise ValueError("Используйте журнал экономики для изменения валюты")
+                if st.session_state["_role"] == "player" and values["items"] != inventory_before["items"]:
+                    raise ValueError("Состав инвентаря меняется через торговлю и награды")
+            if section == "equipment" and st.session_state["_role"] == "player":
+                equipment_before = sheet_snapshot(latest, "equipment", campaign_id=campaign_id, character_id=character_id)
+                without_worn = lambda rows: [{key: val for key, val in row.items() if key != "equipped"} for row in rows]
+                if without_worn(values) != without_worn(equipment_before):
+                    raise ValueError("Игрок может надевать и снимать имеющиеся предметы")
         if item_id:
             candidate = use_player_item(latest, item_id, expected, campaign_id=campaign_id,
                                         character_id=character_id, identity=session_identity(st.session_state), target=target)
@@ -232,11 +244,15 @@ def custom_consumable(data, root, item, expected):
 def inventory(data,root):
     p=active_character(data)['sheet_profile'];expected=baseline(data,'inventory')
     st.markdown("<div class='main-title' style='font-size:1.6rem'>Инвентарь</div>",unsafe_allow_html=True)
-    with st.container(key=widget_key('inventory_money_player')):
-        with st.form(widget_key('ps_money_form')):
-            cols=st.columns(3)
-            currency={key:cols[i].number_input(label,min_value=0,value=p['currency'][key],key=draft_widget_key('ps_money_'+key)) for i,(key,label) in enumerate((('gold','Золото'),('silver','Серебро'),('copper','Медь')))}
-            if st.form_submit_button('Сохранить деньги'):commit(root,'inventory',dict(items=expected['items'],currency=currency),expected)
+    if "economy" in data:
+        st.caption("Кошелёк · " + " · ".join(f"{label}: {p['currency'][key]}" for key, label in
+                   (("gold", "Золото"), ("silver", "Серебро"), ("copper", "Медь"))))
+    else:
+        with st.container(key=widget_key('inventory_money_player')):
+            with st.form(widget_key('ps_money_form')):
+                cols=st.columns(3)
+                currency={key:cols[i].number_input(label,min_value=0,value=p['currency'][key],key=draft_widget_key('ps_money_'+key)) for i,(key,label) in enumerate((('gold','Золото'),('silver','Серебро'),('copper','Медь')))}
+                if st.form_submit_button('Сохранить деньги'):commit(root,'inventory',dict(items=expected['items'],currency=currency),expected)
     for item in p['inventory']:
         with st.container(key=widget_key('inventory_row_player_'+item['id'])):
             cols=st.columns([3,1,1,1])

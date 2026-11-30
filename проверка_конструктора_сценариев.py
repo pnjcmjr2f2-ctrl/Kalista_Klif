@@ -67,6 +67,172 @@ class ScenarioUI(TestCase):
     def draft(self, app):
         return app.session_state["_scenario_drafts"][None]["definition"]
 
+    def test_trade_funds_services_and_instance_transfer(self):
+        from copy import deepcopy
+        import kalista_economy as eco
+        import kalista_items as items
+        from kalista_characters import HERO_ID
+        from проверка_исполнения_способностей import item_template
+        from проверка_пользовательских_способностей import fixture
+
+        data = fixture()
+        ring = items.put_template(data, GM, item_template("Перстень", "Кольцо 1", price=3,
+                                  rarity="Легендарный", abilities=["rage_strike"]))
+        bread = items.put_template(data, GM, item_template("Хлеб", price=1, category="Расходник", stackable=True))
+        merchant = eco.configure(data, GM, "merchants", dict(name="Ювелир", cash=20, buyback=.5,
+                    stock={"ring": dict(template=ring, qty=1, fixed=200)},
+                    services={"heal": dict(name="Лечение", kind="heal", price=10, amount=15),
+                              "training": dict(name="Урок", kind="training", price=10)},
+                    restock=dict(count=1, period=2, categories=["Расходник"])))
+        eco.adjust_currency(data, GM, HERO_ID, 250, absolute=True, reason="Испытание")
+        eco.transact(data, GM, HERO_ID, merchant, "buy", "ring", 1, expected_total=200, request="buy")
+        actor = e.participant(data, "player")
+        bought, = [row for row in actor["equipment_reserve"] if items.INSTANCE in row]
+        identifier = bought["id"]
+        bought[items.INSTANCE]["states"]["rage_strike"]["charges_left"] = 1
+        bought["improvement_level"] = 2
+        before = deepcopy(data)
+        for operation, subject, cost in (("buy", "ring", 200), ("sell", "gear:"+identifier, 151)):
+            with self.assertRaises(ValueError):
+                eco.transact(data, GM, HERO_ID, merchant, operation, subject, 1,
+                             expected_total=cost, request="invalid")
+            broke_shop = deepcopy(data)
+        eco.component(broke_shop)["merchants"][merchant]["cash"] = 0
+        empty_cash = deepcopy(broke_shop)
+        with self.assertRaisesRegex(ValueError, "торговца недостаточно"):
+            eco.transact(broke_shop, GM, HERO_ID, merchant, "sell", "gear:"+identifier, 1,
+                         expected_total=150, request="broke-shop")
+        self.assertEqual(broke_shop, empty_cash)
+        eco.transact(data, GM, HERO_ID, merchant, "sell", "gear:"+identifier, 1,
+                     expected_total=150, request="sell")
+        self.assertFalse(any(row.get("id") == identifier for row in items._rows(e.participant(data, "player"), "equipment")))
+        eco.advance_period(data, GM, 2)
+        stock = eco.component(data)["merchants"][merchant]["stock"]
+        second, = [key for key, row in stock.items() if "instance" in row]
+        self.assertEqual(stock[second]["instance"], bought)
+        self.assertTrue(any(row.get("template") == bread for row in stock.values()))
+        actor = e.participant(data, "player")
+        actor["hp_current"] -= 20
+        before_hp = actor["hp_current"]
+        eco.transact(data, GM, HERO_ID, merchant, "service", "heal", 1, expected_total=10, request="heal")
+        self.assertEqual(e.participant(data, "player")["hp_current"], before_hp+15)
+        poor = deepcopy(data)
+        bread_row = next(key for key, row in stock.items() if row.get("template") == bread)
+        eco.adjust_currency(poor, GM, HERO_ID, 0, absolute=True, reason="Тест кошелька")
+        before = deepcopy(poor)
+        with self.assertRaisesRegex(ValueError, "Недостаточно"):
+            eco.transact(poor, GM, HERO_ID, merchant, "buy", bread_row, 1, expected_total=100, request="poor")
+        self.assertEqual(poor, before)
+        eco.adjust_currency(data, GM, HERO_ID, 500, reason="Доплата")
+        eco.transact(data, GM, HERO_ID, merchant, "buy", second, 1, expected_total=300, request="buy-back")
+        returned = items._find(e.participant(data, "player"), identifier, "equipment")
+        self.assertEqual(returned, bought)
+        eco.transact(data, GM, HERO_ID, merchant, "service", "training", 1, expected_total=10, request="study")
+        eco.approve(data, GM, "study", reason="Проведено")
+        status = next(row["status"] for row in eco.component(data)["history"] if row.get("request") == "study")
+        self.assertEqual(status, "completed")
+        before = deepcopy(data)
+        with self.assertRaisesRegex(ValueError, "уже обработана"):
+            eco.transact(data, GM, HERO_ID, merchant, "service", "training", 1, expected_total=10, request="study")
+        self.assertEqual(data, before)
+
+    def test_economy_reputation_quest_unlock_and_factions(self):
+        import kalista_economy as eco
+        import kalista_items as items
+        import kalista_scenarios as scenarios
+        from kalista_characters import HERO_ID
+        from проверка_исполнения_способностей import item_template
+
+        data = campaign()
+        if "scout" not in data["characters"]:
+            from kalista_characters import register_character
+            from kalista_player_model import create_character_sheet
+
+            register_character(data, "scout", create_character_sheet("Дозорный"),
+                               combat_token="character:scout", controller_role="player")
+        faction = eco.configure(data, GM, "factions", {"name": "Орден", "ranks": ["Рыцарь"], "benefits": "Убежище"})
+        target = "faction:"+faction
+        region = eco.configure(data, GM, "regions", {"name": "Гавань", "pricing": {"all": 2}})
+        key = items.put_template(data, GM, item_template("Свиток", price=1))
+        eco.configure(data, GM, "settings", {"pricing": {"rarities": {"Обычный": 5}},
+                      "price_basis": {key: ["rarity"]}})
+        gate = dict(target=target, min=20)
+        merchant = eco.configure(data, GM, "merchants", dict(name="Смотритель", faction=faction, region=region,
+             stock={"open": dict(template=key, qty=None), "locked": dict(template=key, qty=1, hidden=True, gate=gate)},
+             adjustments=[dict(gate=gate, factor=.5)]))
+        adventure = scenarios.new_scenario(GM, "Гавань")
+        scenarios.put_quest(adventure, GM, "duty", "Служба")
+        start = scenarios.create_scene(adventure, GM, "Ворота", quest_ids=["duty"])
+        end = scenarios.create_scene(adventure, GM, "Зал")
+        scenarios.update_scene(adventure, GM, start, transitions=[{"to": end}])
+        scenarios.set_initial_scene(adventure, GM, start)
+        scenarios.install_scenario(data, GM, adventure)
+        eco.configure(data, GM, "links", dict(event="quest", ref="duty",
+                      rewards=[dict(target=target, character=HERO_ID, change=25)]))
+        eco.configure(data, GM, "links", dict(event="transition", ref=start, to=end, gate=gate, character=HERO_ID))
+        self.assertEqual(eco.quote(data, GM, HERO_ID, merchant, "buy", "open")["total"], 200)
+        self.assertNotIn("locked", eco.shop_view(data, GM, HERO_ID)[0]["stock"])
+        self.assertFalse(scenarios.available_transitions(data, GM))
+        scenarios.set_quest_status(data, GM, "duty", "Выполнен")
+        scenarios.set_quest_status(data, GM, "duty", "Выполнен")
+        self.assertEqual(eco.reputation(data, HERO_ID, target), 25)
+        self.assertEqual(eco.reputation(data, "scout", target), 0)
+        eco.membership(data, GM, HERO_ID, faction, "Рыцарь", reason="Принятие")
+        self.assertIn("locked", eco.shop_view(data, GM, HERO_ID)[0]["stock"])
+        self.assertNotIn("locked", eco.shop_view(data, GM, "scout")[0]["stock"])
+        self.assertEqual(eco.quote(data, GM, HERO_ID, merchant, "buy", "locked")["total"], 100)
+        self.assertEqual(scenarios.available_transitions(data, GM), [end])
+        with self.assertRaises(ValueError):
+            eco.public_reputation(data, PLAYER, HERO_ID)
+
+    def test_economy_streamlit_trade_revision_and_snapshot(self):
+        import kalista_economy as eco
+        import kalista_items as items
+        from kalista_characters import assign_controller, character_bindings
+        from kalista_storage import StaleState
+        from проверка_исполнения_способностей import item_template
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            script, save, _ = self.prepare(root)
+            data, rev = load_current_state(save)
+            character = next(key for key, actor in data["characters"].items()
+                             if key not in {"legacy:hero", "legacy:companion"} and actor.get("sheet_profile"))
+            assign_controller(data, character, "player", "player")
+            item = items.put_template(data, GM, item_template("Зелье дозора", price=1))
+            eco.adjust_currency(data, GM, character, 200, absolute=True, reason="Начальный запас")
+            write_state(save, data, rev, e.migrate_save)
+            gm = self.client(script)
+            gm.radio(key="page").set_value("Торговля")
+            self.run_app(gm)
+            self.widget(gm, "text_input", "Название торговца").set_value("Лавка")
+            self.button(gm, "Сохранить торговца")
+            self.choose(gm, "Товар из каталога", item)
+            self.button(gm, "Сохранить товар")
+            stored, rev = load_current_state(save)
+            merchant, = eco.component(stored)["merchants"]
+            line, = eco.component(stored)["merchants"][merchant]["stock"]
+            snapshot = create_snapshot(save)
+            player = self.client(script, PLAYER)
+            player.radio(key="player_section").set_value("Торговля")
+            self.run_app(player)
+            if any(row.label == "Мой персонаж" for row in player.selectbox):
+                self.choose(player, "Мой персонаж", next(token for token, key in
+                            character_bindings(stored).items() if key == character))
+            self.button(player, "Подтвердить сделку")
+            self.assertFalse(list(player.error), [row.value for row in player.error])
+            cold, current = load_current_state(save)
+            self.assertEqual(eco.coins(eco._purse(cold["characters"][character])), 100)
+            self.assertEqual(eco.component(cold)["merchants"][merchant]["stock"][line]["qty"], 0)
+            with self.assertRaises(StaleState):
+                eco.write_operation(save, PLAYER, rev, eco.transact, character, merchant, "buy", line, 1,
+                                    expected_total=100, request="stale")
+            with self.assertRaises(ValueError):
+                eco.write_operation(save, PLAYER, current, eco.adjust_currency, character, 1, reason="Отказ")
+            restore_snapshot(save, snapshot, current, e.migrate_save)
+            restored, _ = load_current_state(save)
+            self.assertEqual(restored, stored)
+
     def test_library_linked_package_install_and_conflicts(self):
         import kalista_abilities as abilities
         import kalista_enemy_generation as generator

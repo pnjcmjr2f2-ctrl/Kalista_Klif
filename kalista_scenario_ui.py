@@ -473,8 +473,10 @@ def _progress(data, identity, prefix, revision, commit, loot):
             with st.form(key+ident+"progress-quests"):
                 status = st.selectbox("Статус квеста", STATUSES, index=STATUSES.index(progress["quests"][ident]),
                                       key=key+ident+"status")
+                override = "economy" in data and st.checkbox("Разрешить квест вручную",
+                                                               key=key+ident+"rep-override")
                 if st.form_submit_button("Обновить статус квеста"):
-                    if commit(revision, core.set_quest_status, ident, status):
+                    if commit(revision, core.set_quest_status, ident, status, override):
                         st.rerun()
         if data["combat_active"]:
             st.info("Столкновение идёт. Продолжите на странице «Бой».")
@@ -488,11 +490,13 @@ def _progress(data, identity, prefix, revision, commit, loot):
             if st.button("Запустить столкновение", key=key+"start"):
                 if commit(revision, core.start_encounter):
                     st.rerun()
-        for destination, reasons in core.transition_options(data, identity):
+        override = "economy" in data and st.checkbox("Разрешить переход по решению ведущего",
+                                                      key=key+"transition-override")
+        for destination, reasons in core.transition_options(data, identity, override):
             if reasons:
                 st.caption(definition["scenes"][destination]["name"]+" · "+", ".join(reasons))
             elif st.button("Перейти · "+definition["scenes"][destination]["name"], key=key+destination):
-                if commit(revision, core.transition, destination):
+                if commit(revision, core.transition, destination, override):
                     st.rerun()
         if not data["combat_active"] and not scene["transitions"]:
             confirmed = st.checkbox("Подтверждаю завершение приключения", key=key+"finish-confirm")

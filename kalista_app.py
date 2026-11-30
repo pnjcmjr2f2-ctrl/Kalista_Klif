@@ -2095,9 +2095,19 @@ def render_player():
             st.markdown(public["scene"])
         else:
             st.caption("Ведущий ещё не начал сцену")
-        if public.get("scene_quests"):
+        quests = public.get("scene_quests", [])
+        if "economy" in data and controlled and "scenario" in data:
+            from kalista_scenarios import public_quests
+
+            if len(controlled) > 1:
+                selected = st.selectbox("Чьи доступные квесты", list(controlled),
+                                        format_func=lambda token: participant(data, token)["name"], key="quest_observer")
+            else:
+                selected = next(iter(controlled))
+            quests = public_quests(data, controlled[selected])
+        if quests:
             st.subheader("Квесты сцены")
-            for quest in public["scene_quests"]:
+            for quest in quests:
                 st.write(f'{quest["name"]} · {quest["status"]}')
                 if quest["desc"]:
                     st.write(quest["desc"])
@@ -2119,6 +2129,21 @@ def render_player():
     character_id = controlled[token]
     require_character(data, identity, character_id)
     combatant = participant(data, token)
+    if section in {"Торговля", "Репутация"}:
+        from kalista_economy import write_operation
+        from kalista_economy_ui import render_reputation, render_trade
+
+        if section == "Репутация":
+            render_reputation(data, identity, character_id)
+        elif character_id != HERO_ID and not combatant.get("sheet_profile"):
+            st.info("Для торговли нужен лист персонажа.")
+        else:
+            def write_trade(expected, operation, *args, **kwargs):
+                return campaign_write(write_operation, identity, expected, operation, *args, **kwargs)
+
+            render_trade(data, identity, character_id, revision, write_trade,
+                         f"player-trade:{campaign_id}:{character_id}:")
+        return
     if section == "Мои способности":
         st.subheader(combatant["name"] + " · способности")
         ability_ui.render_sheet(data, identity, character_id, token, campaign_id, revision, campaign_write)
@@ -2221,7 +2246,7 @@ if role == 'player':
     if st.session_state.get('player_section')=='Действия':st.session_state['player_section']='Бой'
     with st.sidebar:
         render_sidebar_title()
-        st.radio('Меню персонажа',(*PLAYER_SECTIONS, 'Мои способности'),key='player_section',label_visibility='collapsed')
+        st.radio('Меню персонажа',(*PLAYER_SECTIONS, 'Мои способности', 'Торговля', 'Репутация'),key='player_section',label_visibility='collapsed')
         st.toggle('Режим редактирования',key='_edit_mode',help='Показывает поля настройки персонажа. Игровые действия доступны и без него.')
         st.divider()
         if st.button('Выйти', key='player_logout'):
@@ -2279,7 +2304,7 @@ with st.sidebar:
         st.session_state.clear();st.rerun()
     # Действия игрока применяются напрямую; очередь согласования больше не используется.
     st.toggle('Режим редактирования',key='_edit_mode',help='Показывает настройки персонажей, сцен и правил.')
-    page=st.radio("Меню",["Обзор","Бой","Отряд","Экипировка","Характеристики","Инвентарь","Заклинания","Квесты","Ведущий","Кубики","Биография","Сценарий","Способности","Предметы","Противники","Библиотека","Управление кампаниями"],label_visibility="collapsed", key="page")
+    page=st.radio("Меню",["Обзор","Бой","Отряд","Экипировка","Характеристики","Инвентарь","Заклинания","Квесты","Ведущий","Кубики","Биография","Сценарий","Способности","Предметы","Противники","Библиотека","Торговля","Экономика","Фракции и репутация","Управление кампаниями"],label_visibility="collapsed", key="page")
     st.divider()
     if editing() and page != "Управление кампаниями":
         if st.button("💾 Сохранить",use_container_width=True):
@@ -2338,6 +2363,19 @@ def render_extended_enemy(data, token):
             campaign = st.session_state["_active_campaign"].campaign_id
             render_actor(data, token, session_identity(st.session_state), f"abilityedit:combat-enemy:{campaign}:",
                          st.session_state["_save_revision"], commit_enemy)
+
+
+if page in {"Торговля", "Экономика", "Фракции и репутация"}:
+    from kalista_economy import write_operation
+    from kalista_economy_ui import render_gm as render_economy
+
+    def commit_economy(revision, operation, *args, **kwargs):
+        result, _ = commit_catalog_change(write_operation, revision, operation, *args, **kwargs)
+        return result
+
+    render_economy(page, data, session_identity(st.session_state), st.session_state["_active_campaign"].campaign_id,
+                   st.session_state["_save_revision"], commit_economy)
+    st.stop()
 
 
 if page == "Библиотека":
@@ -2594,9 +2632,14 @@ elif page=="Инвентарь":
     st.markdown("<div class='main-title' style='font-size:1.6rem'>Инвентарь</div>", unsafe_allow_html=True)
     with st.container(key='inventory_money_gm'):
         g,s,c=st.columns(3)
-        caster["gold"]=g.number_input("Золото",0,value=caster["gold"])
-        caster["silver"]=s.number_input("Серебро",0,value=caster["silver"])
-        caster["copper"]=c.number_input("Медь",0,value=caster["copper"])
+        if "economy" in data:
+            st.caption("Изменение кошелька · «Экономика → Журнал и валюта».")
+            for column, label, field in ((g, "Золото", "gold"), (s, "Серебро", "silver"), (c, "Медь", "copper")):
+                column.metric(label, caster[field])
+        else:
+            caster["gold"]=g.number_input("Золото",0,value=caster["gold"])
+            caster["silver"]=s.number_input("Серебро",0,value=caster["silver"])
+            caster["copper"]=c.number_input("Медь",0,value=caster["copper"])
     for i,it in enumerate(caster["inventory"]):
         if "custom_item" in it:
             continue
