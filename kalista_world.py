@@ -539,11 +539,19 @@ def change_quest(data, identity, quest, operation, *, goal=None, outcome=None, c
 
 def _grant(data, identity, owner, reward, reason):
     from kalista_characters import HERO_ID
-    from kalista_item_loot import _queue
-    from kalista_progression import advance_levels
-
     recipients = [owner] if owner else [key for key, actor in data["characters"].items()
                                       if key == HERO_ID or actor.get("sheet_profile")]
+    grant_rewards(data, identity, recipients, reward, reason, reputation_owners=[owner])
+
+
+def grant_rewards(data, identity, recipients, reward, reason, *, reputation_owners=None):
+    """Apply validated rewards to an operation's working copy."""
+    from kalista_item_loot import _queue
+    from kalista_progression import advance_levels
+    from kalista_skills import sync_actor, _entries
+
+    a._gm(identity)
+    _reward(data, reward)
     if reward.get("items"):
         items.grant_items(data, identity, recipients, reward["items"])
     for key in recipients:
@@ -554,6 +562,7 @@ def _grant(data, identity, owner, reward, reason):
             advance_levels(sheet)
             token = next(token for token, char in character_bindings(data).items() if key == char)
             items._refresh(data, actor, token)
+            sync_actor(actor, _entries(token, actor))
         if reward.get("currency"):
             eco.adjust_currency(data, identity, key, reward["currency"], reason=reason)
         for field, operation in (("abilities", a.assign_ability), ("resources", a.assign_resource)):
@@ -562,8 +571,9 @@ def _grant(data, identity, owner, reward, reason):
                     operation(data, identity, key, ident)
         for faction, rank in reward.get("memberships", {}).items():
             eco.membership(data, identity, key, faction, rank, reason=reason, override=True)
-    for target, change in reward.get("reputation", {}).items():
-        eco.adjust_reputation(data, identity, target, change, character=owner, reason=reason)
+    for owner in recipients if reputation_owners is None else reputation_owners:
+        for target, change in reward.get("reputation", {}).items():
+            eco.adjust_reputation(data, identity, target, change, character=owner, reason=reason)
     for table in reward.get("loot", []):
         _queue(data, table, uuid4().hex)
     for key, value in reward.get("flags", {}).items():

@@ -584,7 +584,7 @@ def validate_current_save(data):
     from kalista_characters import COMPANION_ID, HERO_ID, character_bindings, list_characters, validate_character_bindings
     from kalista_player_model import validate_player_sheet
     from kalista_rarity import validate_rarity
-    from kalista_skills import spent
+    from kalista_skills import budget, spent
 
     version = data.get("schema_version") if isinstance(data, dict) else None
     if type(version) is not int or version not in (33, CURRENT_SCHEMA_VERSION):
@@ -618,6 +618,8 @@ def validate_current_save(data):
             ally_ranks = ally.get("skill_ranks", {})
             if any(type(rank) is not int or not 1 <= rank <= 10 for rank in ally_ranks.values()):
                 raise ValueError("Неверный ранг навыка спутника")
+            if "skill_budget_adjustment" in ally and sum(map(spent, ally_ranks.values())) > budget(ally):
+                raise ValueError("Потрачено больше очков навыков, чем получено")
             action_ids = set()
             for action in ally.get("actions", []):
                 identifier = action.get("id")
@@ -641,6 +643,10 @@ def validate_current_save(data):
         from kalista_items import validate_items
 
         validate_items(data)
+        if "gm_operations" in data:
+            from kalista_gm import validate_journal
+
+            validate_journal(data["gm_operations"])
         if "world" in data:
             from kalista_world import validate as validate_world
 
@@ -703,7 +709,7 @@ def validate_current_save(data):
     ledger = caster.get("skill_ranks", {})
     if any(type(rank) is not int or not 1 <= rank <= 10 for rank in ledger.values()):
         raise ValueError("Неверный ранг навыка")
-    if sum(map(spent, ledger.values())) > caster["level"] // 4:
+    if sum(map(spent, ledger.values())) > budget(caster):
         raise ValueError("Потрачено больше очков навыков, чем получено")
     spell_ids = set()
     for spell in caster["spells"]:

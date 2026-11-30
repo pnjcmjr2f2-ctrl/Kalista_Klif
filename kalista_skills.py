@@ -34,14 +34,21 @@ def _entries(owner, a):
     if owner=='player':result += [('passive:'+key,a['passives'][key]) for key in PASSIVES if key in a['passives']]
     return result
 
+def budget(actor):
+    adjustment = actor.get("skill_budget_adjustment", 0)
+    if type(adjustment) is not int:
+        raise ValueError("Неверная корректировка очков навыков")
+    return level(actor)//4 + adjustment
+
+
 def sync_actor(actor,items):
     ledger=actor.setdefault('skill_ranks',{})
     if not isinstance(ledger,dict):raise ValueError('Повреждены ранги навыков')
     for key,r in ledger.items():
         if not isinstance(key,str) or isinstance(r,bool) or not isinstance(r,int) or not 1<=r<=10:raise ValueError('Ранг навыка должен быть от I до X')
     used=sum(spent(r) for r in ledger.values())
-    if used>level(actor)//4:raise ValueError('Потрачено больше очков навыков, чем получено')
-    actor['skill_points']=level(actor)//4-used
+    if used>budget(actor):raise ValueError('Потрачено больше очков навыков, чем получено')
+    actor['skill_points']=budget(actor)-used
     for key,item in items:item['skill_rank']=ledger.get(key,1)
 
 def initialize_actor(actor):

@@ -2281,7 +2281,8 @@ if st.session_state.pop("_reset_resource_widgets", False):
     for key in list(st.session_state):
         if (str(key).startswith("q") and str(key)[1:].isdigit()) or str(key).startswith("queue_init_"):
             del st.session_state[key]
-recalc(data)
+if st.session_state.get("page") != "Панель мастера":
+    recalc(data)
 if "_committed_data" not in st.session_state:
     st.session_state["_committed_data"] = deepcopy(data)
 st.session_state.setdefault("_undo_history", [])
@@ -2316,7 +2317,7 @@ with st.sidebar:
         st.session_state.clear();st.rerun()
     # Действия игрока применяются напрямую; очередь согласования больше не используется.
     st.toggle('Режим редактирования',key='_edit_mode',help='Показывает настройки персонажей, сцен и правил.')
-    page=st.radio("Меню",["Обзор","Бой","Отряд","Экипировка","Характеристики","Инвентарь","Заклинания","Квесты","Ведущий","Кубики","Биография","Сценарий","Способности","Предметы","Противники","Библиотека","Торговля","Экономика","Фракции и репутация","Мир","Карты мира","Квесты мира","Летопись","Управление кампаниями"],label_visibility="collapsed", key="page")
+    page=st.radio("Меню",["Обзор","Панель мастера","Бой","Отряд","Экипировка","Характеристики","Инвентарь","Заклинания","Квесты","Ведущий","Кубики","Биография","Сценарий","Способности","Предметы","Противники","Библиотека","Торговля","Экономика","Фракции и репутация","Мир","Карты мира","Квесты мира","Летопись","Управление кампаниями"],label_visibility="collapsed", key="page")
     st.divider()
     if editing() and page != "Управление кампаниями":
         if st.button("💾 Сохранить",use_container_width=True):
@@ -2375,6 +2376,32 @@ def render_extended_enemy(data, token):
             campaign = st.session_state["_active_campaign"].campaign_id
             render_actor(data, token, session_identity(st.session_state), f"abilityedit:combat-enemy:{campaign}:",
                          st.session_state["_save_revision"], commit_enemy)
+
+
+if page == "Панель мастера":
+    from kalista_gm import write_operation
+    from kalista_gm_ui import render as render_master
+
+    if not has_pending_changes():
+        latest, revision = read_active_game()
+        if latest is not None and revision != st.session_state["_save_revision"]:
+            data = st.session_state["data"] = latest
+            st.session_state["_committed_data"] = deepcopy(latest)
+            st.session_state["_save_revision"] = revision
+
+    def commit_master(revision, operation, *args, **kwargs):
+        result, _ = commit_catalog_change(write_operation, revision, operation, *args, **kwargs)
+        if operation in {"restore", "backup", "undo"}:
+            ability_ui._clear(ability_ui.EDIT_PREFIX)
+            st.session_state.pop("_scenario_drafts", None)
+        return result
+
+    active = st.session_state["_active_campaign"]
+    title = next((row.name for row in campaign_catalog(CAMPAIGNS.root)
+                  if row.campaign_id == active.campaign_id), "Калиста")
+    render_master(data, session_identity(st.session_state), active.campaign_id, title,
+                  st.session_state["_save_revision"], commit_master, active_save_path(), has_pending_changes())
+    st.stop()
 
 
 if page in {"Мир", "Карты мира", "Квесты мира", "Летопись"}:

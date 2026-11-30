@@ -67,6 +67,117 @@ class ScenarioUI(TestCase):
     def draft(self, app):
         return app.session_state["_scenario_drafts"][None]["definition"]
 
+    def test_master_panel_end_to_end_and_stale_write(self):
+        from uuid import uuid4
+
+        import kalista_abilities as abilities
+        import kalista_economy as economy
+        import kalista_gm as master
+        import kalista_world as world
+        from kalista_campaigns import campaign_save_path, create_named_campaign
+        from kalista_storage import StaleState, list_snapshots
+        from проверка_пользовательских_способностей import definition
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            script, legacy, _ = self.prepare(root)
+            campaign_id = uuid4().hex
+            create_named_campaign(root/"campaigns", campaign_id, "Дозор мастера")
+            save = campaign_save_path(root/"campaigns", campaign_id)
+            _, rev = load_current_state(save)
+            data = campaign()
+            abilities.put_ability(data, GM, definition("Ответ восстановления", "reactive", "hp_changed",
+                                  [dict(id="shield", kind="shield", value=7)]), ability_id="on_hp")
+            abilities.assign_ability(data, GM, "scout", "on_hp")
+            data["characters"]["scout"]["actions"][0].update(charges_max=3, charges_left=1, cooldown_left=2)
+            faction = economy.configure(data, GM, "factions", {"name": "Дозор"})
+            target = "faction:"+faction
+            world.set_flag(data, GM, "bridge", False)
+            write_state(save, data, rev, e.migrate_save)
+            host = self.client(script)
+            self.choose(host, "Выбрать кампанию", campaign_id, redraw=False)
+            self.widget(host, "checkbox", "Все правки в открытых формах сохранены").check()
+            self.button(host, "Переключить кампанию")
+            host.radio(key="page").set_value("Панель мастера")
+            self.run_app(host)
+            self.assertIn("Дозор мастера", [row.value for row in host.subheader])
+            self.choose(host, "Раздел панели", "Участники")
+            self.choose(host, "Участник панели", "character:scout")
+            self.widget(host, "number_input", "Новое значение").set_value(9)
+            self.widget(host, "text_input", "Причина корректировки").set_value("PRIVATE_GM: исправление HP")
+            self.button(host, "Записать корректировку")
+            cold, _ = load_current_state(save)
+            scout = cold["characters"]["scout"]
+            self.assertEqual(scout["hp"], 9)
+            self.assertEqual(scout[abilities.OWNER_STATE]["abilities"]["on_hp"]["uses"]["lifetime"], 0)
+            self.choose(host, "Режим работы", "game")
+            self.choose(host, "Игровое действие", "heal")
+            self.widget(host, "number_input", "Величина действия").set_value(3)
+            self.button(host, "Выполнить игровое действие")
+            cold, _ = load_current_state(save)
+            scout = cold["characters"]["scout"]
+            self.assertEqual(scout["hp"], 12)
+            self.assertEqual(scout[abilities.OWNER_STATE]["abilities"]["on_hp"]["uses"]["lifetime"], 1)
+            self.assertEqual(scout["effects"][0]["value"], 7)
+            self.choose(host, "Режим работы", "effects")
+            self.widget(host, "text_input", "Причина восстановления").set_value("Исправление зарядов")
+            self.button(host, "Применить восстановление")
+            cold, _ = load_current_state(save)
+            native = cold["characters"]["scout"]["actions"][0]
+            self.assertEqual((native["charges_left"], native["cooldown_left"]), (3, 0))
+            self.choose(host, "Раздел панели", "Награды")
+            self.widget(host, "multiselect", "Получатели награды").set_value(["scout"])
+            self.widget(host, "text_input", "Причина выдачи награды").set_value("Дозор завершён")
+            self.widget(host, "number_input", "Опыт").set_value(25)
+            self.widget(host, "number_input", "Монеты в меди").set_value(15)
+            self.widget(host, "multiselect", "Цели репутационной награды").set_value([target])
+            self.widget(host, "multiselect", "Изменить флаги мира").set_value(["bridge"])
+            self.run_app(host)
+            self.widget(host, "number_input", "Изменение · Дозор").set_value(5)
+            self.widget(host, "checkbox", "Значение флага").check()
+            self.widget(host, "checkbox", "Подтверждаю выдачу награды").check()
+            self.run_app(host)
+            self.assertIn("Предпросмотр награды", [row.value for row in host.caption])
+            self.button(host, "Выдать комплексную награду")
+            self.choose(host, "Раздел панели", "Мир")
+            self.widget(host, "number_input", "Продвинуть время на минут").set_value(65)
+            self.button(host, "Продвинуть игровое время")
+            self.choose(host, "Раздел панели", "Журнал ведущего")
+            saved, rev = load_current_state(save)
+            self.assertEqual([row["type"] for row in saved[master.JOURNAL]],
+                             ["Календарь", "Комплексная награда", "Перезарядки и заряды", "Корректировка"])
+            self.assertIn("PRIVATE_GM: исправление HP", [row.value for row in host.text])
+            self.assertEqual(saved["characters"]["scout"]["sheet_profile"]["xp"], 25)
+            self.assertEqual(economy.coins(economy._purse(saved["characters"]["scout"])), 15)
+            self.assertEqual(economy.reputation(saved, "scout", target), 5)
+            self.assertTrue(world.model(saved)["flags"]["bridge"])
+            self.assertEqual(world.model(saved)["time"], 65)
+            self.choose(host, "Раздел панели", "Сохранения")
+            self.button(host, "Создать снимок")
+            snapshot = next(row.name for row in list_snapshots(save) if "_manual_" in row.name)
+            self.choose(host, "Раздел панели", "Мир")
+            self.widget(host, "number_input", "Продвинуть время на минут").set_value(10)
+            self.run_app(host)
+            with self.assertRaises(ValueError):
+                master.write_operation(save, PLAYER, rev, "world", "time", 1)
+            _, current = master.write_operation(save, GM, rev, "world", "time", 20)
+            with self.assertRaises(StaleState):
+                master.write_operation(save, GM, rev, "world", "time", 10)
+            self.run_app(host)
+            self.assertTrue(self.widget(host, "button", "Продвинуть игровое время").disabled)
+            self.assertEqual(load_current_state(save)[1], current)
+            self.choose(host, "Раздел панели", "Сохранения")
+            self.choose(host, "Снимок для восстановления", snapshot)
+            self.assertTrue(self.widget(host, "button", "Восстановить снимок").disabled)
+            self.widget(host, "checkbox", "Подтверждаю замену состояния").check()
+            self.run_app(host)
+            self.button(host, "Восстановить снимок")
+            self.assertEqual(load_current_state(save)[0], saved)
+            self.assertNotIn(master.JOURNAL, load_current_state(legacy)[0])
+            self.assertNotIn("PRIVATE_GM", str(e.public_player_state(saved)))
+            player = self.client(script, PLAYER)
+            self.assertFalse(any("Панель мастера" in row.options for row in player.radio))
+
     def test_world_quest_outcomes_calendar_and_chronicle(self):
         import kalista_economy as eco
         import kalista_items as items

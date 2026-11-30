@@ -142,10 +142,13 @@ def snapshot_text(path,text,label='manual'):
     return destination.name
 
 
-def create_snapshot(path,label='manual'):
+def create_snapshot(path,label='manual', *, expected_revision=None):
     path=Path(path)
     with locked(path):
-        return snapshot_text(path,_save_text(path),label)
+        content = _save_text(path)
+        if expected_revision is not None and revision(content) != expected_revision:
+            raise StaleState('Другой экран уже изменил игру')
+        return snapshot_text(path,content,label)
 
 
 def list_snapshots(path):
