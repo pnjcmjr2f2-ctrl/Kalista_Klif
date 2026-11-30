@@ -621,6 +621,12 @@ def validate_current_save(data):
         from kalista_scenarios import validate_scenario
 
         validate_scenario(data)
+    if ("custom_abilities" in data or "custom_ability_state" in data
+            or any({"custom_abilities", "custom_ability_state"} & actor.keys()
+                   for actor in data["characters"].values())):
+        from kalista_abilities import validate_custom_abilities
+
+        validate_custom_abilities(data)
     for token, target in participants(data) + [
         ("npc:" + npc["id"], npc["combat"]) for npc in data["npcs"]
     ]:
