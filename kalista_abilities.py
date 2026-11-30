@@ -20,7 +20,7 @@ TRIGGERS = frozenset({
     "damage_received", "spell_cast", "resource_spent", "resource_restored",
     "hp_changed", "death", "rest",
 })
-EVENT_ORIGINS = frozenset({"manual", "attack", "spell", "item", "status", "ability", "system"})
+EVENT_ORIGINS = frozenset({"manual", "attack", "spell", "item", "status", "ability", "counterattack", "system"})
 ATTACK_TYPES = frozenset({"melee", "ranged", "spell"})
 ACTORS = frozenset({"owner", "source", "target"})
 TARGETS = ACTORS | {"selected", "allies", "enemies"}
@@ -325,11 +325,17 @@ def _ability(record, abilities, resources):
 
 
 def _resource(record):
-    _object(record, {"name", "description", "maximum", "initial", "restore", "reset"}, "Ресурс")
+    _object(record, {"name", "description", "maximum", "initial", "restore", "reset"}, "Ресурс",
+            {"maximum_scaling"})
     _text(record["name"], "Название ресурса", required=True)
     _text(record["description"], "Описание ресурса")
     _integer(record["maximum"], "Максимум ресурса")
     _integer(record["initial"], "Начальное значение", 0, record["maximum"])
+    if "maximum_scaling" in record:
+        rule = record["maximum_scaling"]
+        _scaling(rule)
+        for level in [1, MAX_LEVEL] + [item["level"] for item in rule.get("thresholds", [])]:
+            _integer(resource_maximum(record, {}, level), "Масштабируемый максимум", record["initial"])
     for field in ("restore", "reset"):
         if not isinstance(record[field], dict):
             raise ValueError(f"Правила ресурса {field}: требуется объект")
@@ -350,11 +356,11 @@ def validate_event_context(event):
     _object(event, {"trigger", "origin"}, "Контекст события", {
         "source", "target", "damage_type", "element", "attack_type", "distance",
         "ability_id", "parent_event_id", "event_id", "resource_id", "amount",
-        "hp_before", "hp_after", "hp_lost",
+        "hp_before", "hp_after", "hp_lost", "absorbed", "chain_id", "owner", "selected",
     })
     _choice(event["trigger"], TRIGGERS, "Событие")
     _choice(event["origin"], EVENT_ORIGINS, "Происхождение события")
-    for key in ("source", "target", "ability_id", "parent_event_id", "event_id", "resource_id"):
+    for key in ("source", "target", "ability_id", "parent_event_id", "event_id", "resource_id", "chain_id", "owner", "selected"):
         if key in event:
             _id(event[key], key)
     for key, choices in (("damage_type", DAMAGE_TYPES), ("element", ELEMENTS), ("attack_type", ATTACK_TYPES)):
@@ -362,7 +368,7 @@ def validate_event_context(event):
             _choice(event[key], choices, key)
     if "distance" in event:
         _number(event["distance"], "Дистанция", 0)
-    for key in ("amount", "hp_before", "hp_after", "hp_lost"):
+    for key in ("amount", "hp_before", "hp_after", "hp_lost", "absorbed"):
         if key in event:
             _integer(event[key], key)
     if "hp_lost" in event and {"hp_before", "hp_after"} <= event.keys():
@@ -370,7 +376,13 @@ def validate_event_context(event):
             raise ValueError("Фактическая потеря HP расходится с изменением HP")
 
 
-def _validate_owner(state, abilities, resources):
+def resource_maximum(definition, balance, level):
+    if "maximum" in balance:
+        return balance["maximum"]
+    return round(preview_value(definition["maximum"], level, definition.get("maximum_scaling")))
+
+
+def _validate_owner(state, abilities, resources, level):
     _object(state, {"abilities", "resources"}, "Состояние способностей")
     for key, record in _mapping(state["abilities"], "Назначения").items():
         _reference(key, abilities, "Назначенная способность")
@@ -390,7 +402,7 @@ def _validate_owner(state, abilities, resources):
     for key, record in _mapping(state["resources"], "Запасы").items():
         _reference(key, resources, "Назначенный ресурс")
         _object(record, {"current"}, "Запас ресурса", {"maximum"})
-        maximum = record.get("maximum", resources[key]["maximum"])
+        maximum = resource_maximum(resources[key], record, level)
         _integer(maximum, "Максимум владельца", resources[key]["initial"])
         _integer(record["current"], "Запас владельца", 0, maximum)
 
@@ -398,7 +410,7 @@ def _validate_owner(state, abilities, resources):
 def validate_custom_abilities(data):
     """Validate the optional component and all owner records without normalizing."""
     characters = data.get("characters", {})
-    owners = [actor[OWNER_STATE] for actor in characters.values() if OWNER_STATE in actor]
+    owners = [actor for actor in characters.values() if OWNER_STATE in actor]
     if OWNER_STATE in data or any(COMPONENT in actor for actor in characters.values()):
         raise ValueError("Определения и запасы способностей размещены на неверном уровне")
     if COMPONENT not in data:
@@ -422,8 +434,9 @@ def validate_custom_abilities(data):
             _ability(record, abilities, resources)
         except ValueError as exc:
             raise ValueError(f"Способность {key}: {exc}") from exc
-    for state in owners:
-        _validate_owner(state, abilities, resources)
+    for actor in owners:
+        level = (actor.get("sheet_profile") or actor).get("level", 1)
+        _validate_owner(actor[OWNER_STATE], abilities, resources, level)
 
 
 def _gm(identity):
@@ -587,7 +600,12 @@ def _change_resource(data, identity, character_id, resource_id, amount, directio
         updated = record["current"] + direction * amount
         if updated < 0:
             raise ValueError("Недостаточно ресурса")
-        if updated > record.get("maximum", component["resources"][resource_id]["maximum"]):
+        from kalista_characters import get_mutable_character
+
+        actor = get_mutable_character(data, character_id, state_campaign_id=campaign_id,
+                                      active_campaign_id=campaign_id)
+        level = (actor.get("sheet_profile") or actor).get("level", 1)
+        if updated > resource_maximum(component["resources"][resource_id], record, level):
             raise ValueError("Превышен максимум ресурса")
         record["current"] = updated
         return updated

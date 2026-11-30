@@ -33,6 +33,8 @@ from kalista_storage import (
     StaleState, create_snapshot, list_snapshots, load_current_state,
     read_state, restore_snapshot, undo_entries, write_state,
 )
+from kalista_engine import short_rest_kalista, spell_attack_preview
+import kalista_ability_runtime as ability_runtime
 from kalista_engine import (
     CURRENT_SCHEMA_VERSION, DAMAGE_TYPES, DEFAULT, EFFECT_KINDS, ELEMENTS, MAX_LEVEL,
     RARITIES, action_amount, action_template, activate_pepel, activate_scene, activate_shadow_invisibility,
@@ -48,7 +50,7 @@ from kalista_engine import (
     ranged_miss_chance, rarity_badge, rarity_label, reach_label, recalc,
     recalc_equip, refresh_turn_order, register_enemy, restore_mana,
     rest_kalista, return_to_queue, scene_player_text, scene_record, set_initiative, set_manual_turn,
-    shadow_shield_amount, special_availability, spell_action, spell_bonuses, spell_damage_preview,
+    shadow_shield_amount, special_availability, spell_action, spell_bonuses,
     start_combat, tick_periodic, tick_round_effects, total_stat,
     update_npc, update_scene, use_item, validate_action_state, visible_battle_participants,
     xp_needed
@@ -219,7 +221,9 @@ def render_quick_action(data, token):
         mode = st.selectbox("Как применить", ["Рассчитать по защите", "Готовый урон — учесть щит", "Снять HP напрямую"], key="gm_damage_mode")
         final = mode != "Рассчитать по защите"
         bypass = mode == "Снять HP напрямую"
-        preview = damage_preview(target, amount, dtype, final=final, bypass_shields=bypass)
+        preview = ability_runtime.preview_damage(
+            data, {"target": token, "damage_type": dtype, "origin": "manual"},
+            amount, final=final, bypass=bypass)
         st.info("Предпросмотр: " + damage_message(target["name"], preview))
     elif operation == "Лечение":
         hp_key, maximum_key = hp_fields(target)
@@ -233,14 +237,14 @@ def render_quick_action(data, token):
     if st.button("Применить действие", disabled=disabled, key="gm_apply"):
         try:
             if operation == "Урон":
-                result = apply_damage(target, amount, dtype, final=final, bypass_shields=bypass)
+                result = ability_runtime.gm_damage(data, token, amount, dtype, final=final, bypass=bypass)
                 log("Ведущий: " + damage_message(target["name"], result))
             elif operation == "Лечение":
-                result = apply_healing(target, amount)
+                result = ability_runtime.gm_heal(data, token, amount)
                 log(f"Ведущий: {target['name']} +{result['restored']} HP (избыток {result['excess']})")
                 if data["combat_active"]: refresh_turn_order(data)
             elif operation == "Мана":
-                actual = restore_mana(target, amount)
+                actual = ability_runtime.gm_mana(data, token, amount)
                 log(f"Ведущий: {target['name']} +{actual} MP")
             else:
                 add_effect(target, {"kind": "shield", "name": shield_name.strip(), "value": amount,
@@ -473,7 +477,7 @@ def render_selected_spell(data, target_token, selected_id=None):
             if ranged_miss_chance(data,'player',spell,target_token):st.warning('Дальнее заклинание при враге рядом: 50% шанс промаха. При промахе урон и эффекты не накладываются.')
         preview_raw = raw
         if raw > 0:
-            preview = spell_damage_preview(caster,spell,target,preview_raw,final_damage if override else None)
+            preview = spell_attack_preview(data, spell, target_token, preview_raw, final_damage if override else None)
             st.info(f"{target['name']}: после защиты {preview['incoming']} урона · потеря HP {preview['hp_loss']} · щит поглотит {preview['absorbed']}" + (" · без учёта крита" if not override else ""))
             with st.expander("Расчёт урона"):
                 st.caption(damage_message(target["name"],preview))
@@ -570,7 +574,7 @@ def render_spell_extras(data):
     with st.expander("Отдых", expanded=False):
         c1, c2 = st.columns(2)
         if c1.button("Короткий отдых", key="battle_short_rest", use_container_width=True):
-            restored = restore_mana(caster, caster["mana_regen"] * 3)
+            restored = short_rest_kalista(data)
             log(f"Короткий отдых: +{restored} MP"); persist_and_rerun()
         if c2.button("Долгий отдых", key="battle_long_rest", use_container_width=True):
             rest_kalista(data)
@@ -1074,7 +1078,7 @@ def render_area_spell(data,spell,token):
     dual,soul=spell_bonuses(caster,spell);raw=__import__('kalista_skills').spell_damage(caster,spell,dual,soul)
     st.caption(f"Мана {spell['mana']} · КД {spell.get('cd_left',0)}/{spell.get('cd_max',0)} · одно действие")
     for t in tokens:
-        a=participant(data,t);preview=spell_damage_preview(caster,spell,a,raw)
+        a=participant(data,t);preview=spell_attack_preview(data,spell,t,raw)
         st.info(f"{a['name']}: после защиты {preview['incoming']} урона · щит {preview['absorbed']} · потеря HP {preview['hp_loss']} · без учёта крита")
     used=sum(x['source']=='player' and x.get('counts',True) for x in data['turn_actions'])
     reason=problem or ('У Калисты 0 HP' if caster['hp_current']<=0 else '') or ('Не хватает маны' if caster['mana_current']<spell['mana'] else '') or ('Перезарядка' if spell.get('cd_left') else '') or ('Действия закончились' if data['combat_active'] and used>=2 else '') or ('Калиста под страхом' if any(x['kind']=='fear' for x in caster['effects']) else '')

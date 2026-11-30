@@ -567,6 +567,10 @@ def preview_scene(data, identity, definition, scene_id):
 
 
 
+from kalista_ability_runtime import atomic as ability_operation
+
+
+@ability_operation
 def start_encounter(data, identity):
     _gm(identity)
     definition = _definition(data)

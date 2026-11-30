@@ -1,8 +1,10 @@
 """Atomic area spell cast: one cost, independent hit and effect rolls per target."""
 from copy import deepcopy
 from kalista_map import validate_ability
+import kalista_ability_runtime as runtime
 from kalista_shapes import is_area,check_area_aim,shape_targets,area_label
 
+@runtime.atomic
 def cast_area_spell(data,spell,center,final_damage=None):
     import kalista_engine as e
     candidate=deepcopy(data)
@@ -21,17 +23,27 @@ def cast_area_spell(data,spell,center,final_damage=None):
     dual,soul=e.spell_bonuses(caster,spell);raw=__import__('kalista_skills').spell_damage(caster,spell,dual,soul)
     empowered = e.spell_pepel_empowered(caster, spell, raw)
     for token in tokens:e.spell_damage_preview(caster,spell,e.participant(candidate,token),raw,final_damage)
-    e.spend_spell_resources(caster, spell, soul=soul)
+    e.spend_spell_with_events(candidate, caster, spell, soul=soul)
+    runtime.emit(candidate, "spell_cast", **e.spell_event(candidate, spell, None))
     messages=[f"«{spell['name']}» · {area_label(spell)} · целей: {len(tokens)} · −{spell['mana']} MP"]
     counters=[]
     for token in tokens:
         target=e.participant(candidate,token)
+        context = e.spell_event(candidate, spell, token)
+        expires = runtime.before_attack(candidate, context)
         if (token == 'player' and target.get('ten_invis')) or (e.ranged_miss_chance(candidate,'player',spell,token) and e.random.random()<e.ranged_miss_chance(candidate,'player',spell,token)):
+            runtime.emit(candidate, "miss", **context)
+            runtime.after_attack(candidate, context, expires)
             messages.append(target['name']+': промах');counters.append((token,{'hp_loss':0}));continue
         amount=raw
-        if final_damage is None and e.random.random()<e.effective_crit_chance(caster):amount=round(raw*1.5);messages.append(target['name']+': КРИТ ×1,5')
-        result=e.spell_damage_apply(caster,spell,target,amount,final_damage);messages.append(e.damage_message(target['name'],result))
+        critical = final_damage is None and e.random.random()<e.effective_crit_chance(caster)
+        runtime.emit(candidate, "hit", **context)
+        if critical:
+            runtime.emit(candidate, "critical_hit", **context)
+            amount=round(raw*1.5);messages.append(target['name']+': КРИТ ×1,5')
+        result=e.spell_attack_apply(candidate,spell,token,amount,final_damage,context);messages.append(e.damage_message(target['name'],result))
         messages.extend(target['name']+': '+m for m in e.roll_spell_effects(candidate,spell,target,amount));counters.append((token,result))
+        runtime.after_attack(candidate, context, expires)
     if empowered:caster['pepel_empower']=False
     for token,result in counters:
         if token!='player' and caster['hp_current']>0:messages.extend(e.counterattack(candidate,'player',token,result))

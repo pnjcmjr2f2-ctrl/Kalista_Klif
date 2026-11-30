@@ -1,0 +1,245 @@
+"""Targeted tests of the execution paths and storage for 7Б."""
+from copy import deepcopy
+from pathlib import Path
+import random
+from tempfile import TemporaryDirectory
+from unittest import TestCase, main
+from unittest.mock import patch
+
+import kalista_abilities as a
+import kalista_ability_runtime as r
+import kalista_engine as e
+from kalista_characters import COMPANION_ID, HERO_ID
+from kalista_storage import StaleState, create_snapshot, load_current_state, restore_snapshot, revision, undo_state, write_state
+from проверка_пользовательских_способностей import GM, PLAYER, condition, definition, fixture
+
+
+class RuntimeTests(TestCase):
+    def setUp(self):
+        self.game = fixture()
+        enemy = e.gen_enemy(1, "Обычный", False)
+        enemy.update(id=1, name="Дозорный", effects=[], armor=0, hp=200, hp_max=200, agility=0, critical_chance=0)
+        enemy["actions"] = [e.action_template("Удар", amount=20, reach="Ближняя")]
+        self.game["enemies"] = [enemy]
+        self.game["next_enemy_id"] = 2
+        self.game["distances"] = {"ally|enemy:1": "Ближняя", "enemy:1|player": "Ближняя", "ally|player": "Ближняя"}
+        ally = self.actor("ally")
+        ally["armor"] = 0
+        ally["counterattack_enabled"] = False
+        ally["actions"] = [e.action_template("Проба", amount=20, reach="Ближняя")]
+        e.validate_action_state(self.game)
+
+    def actor(self, token):
+        return e.participant(self.game, token)
+
+    def hp(self, token):
+        actor = self.actor(token)
+        return actor[e.hp_fields(actor)[0]]
+
+    def strike(self, source, *targets):
+        return e.perform_action(self.game, source, self.actor(source)["actions"][0]["id"], list(targets))
+
+    def record(self, token, key):
+        return self.actor(token)[a.OWNER_STATE]["abilities"][key]
+
+    def balance(self, token):
+        return self.actor(token)[a.OWNER_STATE]["resources"]["rage"]["current"]
+
+    def put(self, ident, activation, trigger, effects, **options):
+        a.put_ability(self.game, GM, definition(ident, activation, trigger, effects, **options), ability_id=ident)
+
+    def test_manual_buff_preview_expiry_rest_and_limits(self):
+        before = deepcopy(self.game)
+        with self.assertRaisesRegex(ValueError, "не назначена"):
+            r.activate(self.game, PLAYER, COMPANION_ID, "rage_strike")
+        self.assertEqual(self.game, before)
+        a.assign_resource(self.game, GM, COMPANION_ID, "rage")
+        a.assign_ability(self.game, GM, COMPANION_ID, "rage_strike")
+        self.assertTrue(r.activate(self.game, PLAYER, COMPANION_ID, "rage_strike"))
+        self.assertEqual(self.balance("ally"), 1)
+        self.assertEqual(self.record("ally", "rage_strike")["charges_left"], 2)
+        self.assertEqual(len(self.actor("ally")[r.TIMED]), 2)
+        before = deepcopy(self.game)
+        rng = random.getstate()
+        preview = e.preview_action(self.game, "ally", self.actor("ally")["actions"][0], "enemy:1")
+        self.assertEqual(preview["hp_max"], 24)
+        self.assertEqual(self.game, before)
+        self.assertEqual(rng, random.getstate())
+        with self.assertRaises(ValueError):
+            r.activate(self.game, PLAYER, COMPANION_ID, "rage_strike")
+        with patch.object(e.random, "random", return_value=.99):
+            self.strike("ally", "enemy:1")
+            self.assertEqual(self.hp("enemy:1"), 176)
+            self.strike("ally", "enemy:1")
+            self.assertEqual(self.hp("enemy:1"), 156)
+        self.assertFalse(any(row["effect"] == "power" for row in self.actor("ally").get(r.TIMED, ())))
+        e.set_initiative(self.game, "ally", 999)
+        e.start_combat(self.game)
+        self.assertEqual(self.record("ally", "rage_strike")["cooldown_left"], 1)
+        self.assertEqual(self.balance("ally"), 2)
+        e.end_combat(self.game)
+        self.assertNotIn(r.TIMED, self.actor("ally"))
+        r.notify_change(self.game, "ally", self.hp("ally"), self.actor("ally").get("mana_current", 0), rest=True)
+        self.assertEqual(self.record("ally", "rage_strike")["charges_left"], 3)
+        self.assertEqual(self.record("ally", "rage_strike")["cooldown_left"], 0)
+        a.set_resource(self.game, GM, COMPANION_ID, "rage", current=0)
+        before = deepcopy(self.game)
+        with self.assertRaises(ValueError):
+            r.activate(self.game, PLAYER, COMPANION_ID, "rage_strike")
+        self.assertEqual(self.game, before)
+
+    def test_reaction_before_hit_dodge_and_shield(self):
+        a.assign_ability(self.game, GM, COMPANION_ID, "riposte")
+        e.add_effect(self.actor("ally"), dict(kind="shield", name="Щит", value=100))
+        before_hp = self.hp("ally")
+        with patch.object(e.random, "random", return_value=.99):
+            self.strike("enemy:1", "ally")
+        self.assertEqual(self.hp("ally"), before_hp)
+        self.assertEqual(self.hp("enemy:1"), 180)
+        with patch.object(e, "ranged_miss_chance", return_value=1), patch.object(e.random, "random", return_value=0):
+            self.strike("enemy:1", "ally")
+        self.assertEqual(self.hp("enemy:1"), 160)
+        with patch.object(e, "ranged_miss_chance", return_value=0), patch.object(e, "evasion_chance", return_value=1), patch.object(e.random, "random", return_value=0):
+            self.strike("enemy:1", "ally")
+        self.assertEqual(self.hp("enemy:1"), 140)
+        self.actor("enemy:1")["actions"][0]["reach"] = "Дальняя"
+        with patch.object(e.random, "random", return_value=.99):
+            self.strike("enemy:1", "ally")
+        self.assertEqual(self.hp("enemy:1"), 140)
+
+    def test_passive_threshold_and_recalculation(self):
+        a.assign_ability(self.game, GM, COMPANION_ID, "low_hp")
+        entry = a.list_definitions(self.game, GM)["abilities"]["low_hp"]
+        for field in ("duration", "stacking"):
+            del entry["effects"][0][field]
+        a.put_ability(self.game, GM, entry, ability_id="low_hp", update=True)
+        self.actor("ally")["hp"] = 4
+        event = r.attack_context(self.game, "enemy:1", "ally", "Физический", "melee")
+        baseline = deepcopy(self.actor("ally"))
+        _, target, _ = r.prepare_damage(self.game, event, 20)
+        self.assertGreater(e.effective_defense(target, "Физический"), self.actor("ally")["armor"])
+        self.assertEqual(self.actor("ally"), baseline)
+        e.apply_healing(self.actor("ally"), self.actor("ally")["hp_max"])
+        _, target, _ = r.prepare_damage(self.game, event, 20)
+        self.assertEqual(e.effective_defense(target, "Физический"), self.actor("ally")["armor"])
+        for level, value in ((1, 2), (500, 300), (1650, 300)):
+            self.assertEqual(a.preview_ability(self.game, GM, "low_hp", level)["armor"], value)
+
+    def test_reaction_chain_caps_and_rolls_back_a_late_error(self):
+        a.assign_ability(self.game, GM, HERO_ID, "riposte")
+        a.assign_ability(self.game, GM, COMPANION_ID, "riposte")
+        with patch.object(e.random, "random", return_value=.99):
+            messages = self.strike("ally", "player")
+        self.assertTrue(messages)
+        self.assertEqual(self.record("player", "riposte")["uses"]["lifetime"], 1)
+        self.assertEqual(self.record("ally", "riposte")["uses"]["lifetime"], 1)
+        with patch.object(r, "LIMIT", 2):
+            before = deepcopy(self.game)
+            with self.assertRaisesRegex(ValueError, "предел"):
+                self.strike("ally", "player")
+            self.assertEqual(self.game, before)
+        # Healing happens first, then an invalid resource change fails the whole activation.
+        self.put("broken", "active", "manual", [dict(id="heal", kind="heal", value=10),
+                 dict(id="resource", kind="resource_change", value=2, resource="rage")])
+        a.assign_ability(self.game, GM, COMPANION_ID, "broken")
+        before = deepcopy(self.game)
+        with self.assertRaisesRegex(ValueError, "не назначен"):
+            r.activate(self.game, PLAYER, COMPANION_ID, "broken")
+        self.assertEqual(self.game, before)
+
+    def test_death_reaction_observes_the_fallen_owner(self):
+        self.put("last_breath", "reactive", "death", [
+            dict(id="retaliation", kind="damage", damage_type="Физический", value=12, target="source")
+        ], trigger_actor="target")
+        a.assign_ability(self.game, GM, COMPANION_ID, "last_breath")
+        self.actor("ally")["hp"] = 1
+        with patch.object(e.random, "random", return_value=.99):
+            self.strike("enemy:1", "ally")
+        self.assertEqual(self.hp("ally"), 0)
+        self.assertEqual(self.hp("enemy:1"), 188)
+        self.assertEqual(self.record("ally", "last_breath")["uses"]["lifetime"], 1)
+
+    def test_resource_events_rounds_scaling_and_stack_cap(self):
+        e.recalc(self.game)
+        resource = a.list_definitions(self.game, GM)["resources"]["rage"]
+        resource.update(maximum_scaling=dict(mode="step", levels=100, rate=1))
+        a.put_resource(self.game, GM, resource, resource_id="rage", update=True)
+        a.assign_resource(self.game, GM, COMPANION_ID, "rage")
+        self.put("refill", "reactive", "resource_restored", [
+            dict(id="refill", kind="resource_change", resource="rage", value=1)
+        ])
+        self.put("casts", "passive", "round_end", [
+            dict(id="charge", kind="outgoing_multiplier", value=1.5,
+                 duration=dict(unit="rounds", count=2), stacking=dict(mode="stack", limit=2)),
+        ])
+        for ident in ("refill", "casts"):
+            a.assign_ability(self.game, GM, COMPANION_ID, ident)
+        e.set_initiative(self.game, "ally", 999)
+        e.start_combat(self.game)
+        self.assertEqual(self.balance("ally"), 4)
+        self.assertEqual(self.record("ally", "refill")["uses"]["lifetime"], 1)
+        self.actor("ally")[a.OWNER_STATE]["abilities"]["refill"]["enabled"] = False
+        for _ in range(3):
+            e.finish_round(self.game)
+        self.assertEqual(len(self.actor("ally")[r.TIMED]), 2)
+        e.end_combat(self.game)
+        self.assertNotIn(r.TIMED, self.actor("ally"))
+        self.actor("ally")["level"] = 500
+        self.assertEqual(a.gain_resource(self.game, GM, COMPANION_ID, "rage",
+                                         9 - self.balance("ally")), 9)
+
+    def test_area_emits_one_cast_and_an_attempt_for_each_target(self):
+        from kalista_area import cast_area_spell
+
+        extra = deepcopy(self.actor("enemy:1"))
+        extra.update(id=2, name="Вторая цель")
+        self.game["enemies"].append(extra)
+        self.game["next_enemy_id"] = 3
+        self.game["distance_mode"] = "meters"
+        self.game["positions"] = {"player": [0., 0.], "ally": [0., 15.],
+                                  "enemy:1": [20., 0.], "enemy:2": [22., 0.]}
+        caster = self.actor("player")
+        caster["mana_current"] = caster["mana_max"]
+        spell = caster["spells"][0]
+        spell.update(reach="Любая", area_shape="circle", area_radius_m=3., range_m=30.)
+        e.validate_action_state(self.game)
+        with patch.object(r, "emit", wraps=r.emit) as observed, patch.object(e.random, "random", return_value=.99):
+            a.assign_resource(self.game, GM, HERO_ID, "rage")
+            cast_area_spell(self.game, spell, [21., 0.], final_damage=5)
+        events = [(call.args[1], call.kwargs.get("target")) for call in observed.call_args_list]
+        self.assertEqual([target for event, target in events if event == "spell_cast"], [None])
+        self.assertEqual([target for event, target in events if event == "attack_attempt"], ["enemy:1", "enemy:2"])
+        self.assertEqual([target for event, target in events if event == "damage_received"], ["enemy:1", "enemy:2"])
+        self.assertTrue(all(isinstance(call.kwargs["ability_id"], str) for call in observed.call_args_list
+                            if "ability_id" in call.kwargs))
+
+    def test_runtime_persistence_revision_snapshot_and_undo(self):
+        for owner in (HERO_ID, COMPANION_ID):
+            a.assign_resource(self.game, GM, owner, "rage")
+            a.assign_ability(self.game, GM, owner, "rage_strike")
+        e.set_initiative(self.game, "ally", 999)
+        e.start_combat(self.game)
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "kalista_save.json"
+            initial = write_state(path, self.game, revision(""), e.migrate_save)
+            before = path.read_bytes()
+            snapshot = create_snapshot(path)
+            with self.assertRaises(ValueError):
+                r.activate_saved(path, PLAYER, initial, HERO_ID, "rage_strike")
+            self.assertEqual(path.read_bytes(), before)
+            applied, actual = r.activate_saved(path, PLAYER, initial, COMPANION_ID, "rage_strike")
+            self.assertTrue(applied)
+            cold, cold_rev = load_current_state(path)
+            self.assertEqual(actual, cold_rev)
+            self.assertEqual(len(e.participant(cold, "ally")[r.TIMED]), 2)
+            self.assertNotIn(r.TIMED, e.participant(cold, "player"))
+            with self.assertRaises(StaleState):
+                r.activate_saved(path, PLAYER, initial, COMPANION_ID, "rage_strike")
+            restored, restored_rev = undo_state(path, actual, e.migrate_save)
+            self.assertEqual(restored, self.game)
+            write_state(path, cold, restored_rev, e.migrate_save)
+            self.assertEqual(restore_snapshot(path, snapshot, load_current_state(path)[1], e.migrate_save), self.game)
+
+
+if __name__ == "__main__":
+    main()

@@ -219,6 +219,7 @@ def edit_player_sheet(data, section, values, expected, *, campaign_id=None, char
     a = sheet_actor(candidate, campaign_id=campaign_id, character_id=character_id)
     token = get_character(candidate, character_id).combat_token
     owner = equipment_owner(candidate, token)
+    before_hp, before_mana = a["hp"], a.get("mana_current", 0)
     if _sheet_snapshot(a, section)!=expected: raise ValueError('Этот раздел уже изменился. Нажми «Обновить раздел» и повтори правку.')
     ensure_player_sheet(a, owner=owner)
     p = a['sheet_profile']
@@ -267,6 +268,10 @@ def edit_player_sheet(data, section, values, expected, *, campaign_id=None, char
     if section=='actions':
         for request in candidate.get('player_requests',[]):
             if request['status']=='pending' and request.get('source', 'ally') == token: request.update(status='rejected',message='Способности изменились; предложи действие заново')
+    if section in {"rest", "resources"}:
+        from kalista_ability_runtime import notify_change
+
+        notify_change(candidate, token, before_hp, before_mana, rest=section == "rest")
     return candidate
 
 def use_player_item(data, item_id, expected, *, campaign_id=None, character_id=COMPANION_ID):
@@ -276,6 +281,7 @@ def use_player_item(data, item_id, expected, *, campaign_id=None, character_id=C
     a = sheet_actor(candidate, campaign_id=campaign_id, character_id=character_id)
     token = get_character(candidate, character_id).combat_token
     owner = equipment_owner(candidate, token)
+    before_hp, before_mana = a["hp"], a.get("mana_current", 0)
     ensure_player_sheet(a, owner=owner)
     if _sheet_snapshot(a, 'inventory')!=expected: raise ValueError('Инвентарь изменился. Обнови раздел.')
     item=next((x for x in a['sheet_profile']['inventory'] if x['id']==item_id),None)
@@ -291,4 +297,7 @@ def use_player_item(data, item_id, expected, *, campaign_id=None, character_id=C
     if not actual: raise ValueError('Ресурс уже заполнен; предмет сохранён')
     item['qty']-=1
     record_turn_action(candidate, token, item['name'], a['name'], f'Применён предмет: +{actual}', counts=False)
+    from kalista_ability_runtime import notify_change
+
+    notify_change(candidate, token, before_hp, before_mana, origin="item")
     return candidate
