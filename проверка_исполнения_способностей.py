@@ -391,6 +391,137 @@ class RuntimeTests(TestCase):
             self.assertEqual(losses, [round(damage), round(damage)] if roll < .65 and not retaliation_dodge
                              and distance == "Ближняя" else [0, 0])
 
+    def test_template_enemies_have_independent_gear_and_abilities(self):
+        import kalista_enemy_templates as enemies
+        import kalista_items as items
+
+        self.put("enemy_reply", "reactive", "attack_attempt",
+                 [dict(id="reply", kind="damage", value=5, damage_type="Физический", target="source")],
+                 targets=["source"], trigger_actor="target", charges=2, cooldown=3)
+        seal = items.put_template(self.game, GM, item_template("Печать стража", "Кольцо 1",
+                                  bonuses={"Броня": 4}, abilities=["enemy_reply"], resources=["rage"],
+                                  metadata={"tags": ["guard"], "power_cost": 2}))
+        shield = items.put_template(self.game, GM, item_template("Щит стража", "Оружие 2"))
+        items.put_set(self.game, GM, dict(name="Дозор", parts=[seal, shield], tiers=[
+            dict(count=2, bonuses={"Броня": 5}, scaling={}, abilities=[], resources=[])]))
+        spec = dict(name="Страж", level=500, stats={"armor": 1, "hp_max": 200}, equipment=[seal, shield],
+                    abilities=["rage_strike"], scaling={"armor": {"mode": "linear", "rate": 1}},
+                    metadata={"min_level": 1, "max_level": 1650, "archetype": "Страж"})
+        ident = enemies.put_template(self.game, GM, spec)
+        self.assertFalse(enemies.fits_budget([{"metadata": {"power_cost": 2}}], max_count=1, max_power=1))
+        self.assertEqual([enemies.preview(self.game, GM, ident, level)["armor"] for level in (1, 500, 1650)],
+                         [10, 509, 1659])
+        one = enemies.add_enemy(self.game, GM, ident)
+        two = enemies.add_enemy(self.game, GM, ident)
+        enemies.put_template(self.game, GM, {**spec, "name": "Новый страж"}, template_id=ident, update=True)
+        self.assertEqual(self.actor(one)["name"], "Страж")
+        self.assertNotEqual(self.actor(one)[enemies.GEAR]["equipment"][0]["id"],
+                            self.actor(two)[enemies.GEAR]["equipment"][0]["id"])
+        e.set_initiative(self.game, one, 9999)
+        e.start_combat(self.game)
+        self.assertTrue(enemies.activate(self.game, GM, one, "rage_strike"))
+        self.assertEqual(self.actor(one)[a.OWNER_STATE]["resources"]["rage"]["current"], 2)
+        self.assertEqual(self.actor(two)[a.OWNER_STATE]["resources"]["rage"]["current"], 2)
+        with patch.object(e.random, "random", return_value=.99):
+            self.strike("enemy:1", one)
+        entry = lambda token: next(state for _, key, state in r._sources(self.game, self.actor(token))
+                                   if key == "enemy_reply")
+        self.assertEqual((entry(one)["charges_left"], entry(one)["cooldown_left"]), (1, 3))
+        self.assertEqual((entry(two)["charges_left"], entry(two)["cooldown_left"]), (2, 0))
+        self.assertEqual(self.actor(two)["hp"], 200)
+
+    def test_template_boss_phases_summons_and_cold_load(self):
+        import kalista_enemy_templates as enemies
+
+        minion = enemies.put_template(self.game, GM, dict(name="Прислужник", level=1))
+        ident = enemies.put_template(self.game, GM, dict(name="Владыка", difficulty="Босс", level=500,
+            stats={"hp_max": 100}, abilities=["rage_strike"], resources=["rage"], phases={
+                "anger": dict(trigger="hp_changed", conditions=condition("hp_percent", "le", 50, actor="owner"),
+                              disable=["rage_strike"], stats={"armor": 70},
+                              summon=dict(template=minion, count=2, limit=2, positions=[[1, 1], [2, 2]])),
+                "guard": dict(trigger="manual", **{"from": "anger"}, resists={"Огонь": 20}, tactics="Оборона")}))
+        token = enemies.add_enemy(self.game, GM, ident)
+        e.start_combat(self.game)
+        current = e.actor_token(e.get_current_actor(self.game))
+        r.gm_damage(self.game, token, 51, "Физический", final=True)
+        self.assertEqual(e.actor_token(e.get_current_actor(self.game)), current)
+        self.assertEqual(self.actor(token)[enemies.INSTANCE]["current"], "anger")
+        self.assertFalse(self.actor(token)[a.OWNER_STATE]["abilities"]["rage_strike"]["enabled"])
+        self.assertEqual(self.actor(token)["armor"], 70)
+        self.assertEqual(self.hp(token), 49)
+        summons = self.game["enemies"][-2:]
+        self.assertTrue(all(row["level"] == 500 and row["id"] not in self.game["battle_rewards"]["eligible"]
+                            for row in summons))
+        self.assertEqual(self.game["positions"][f"enemy:{summons[0]['id']}"], [1, 1])
+        with self.assertRaisesRegex(ValueError, "лимит"):
+            enemies.summon(self.game, GM, token, {"template": minion, "limit": 2})
+        r.gm_damage(self.game, token, 1, "Физический", final=True)
+        self.assertEqual(self.actor(token)[enemies.INSTANCE]["uses"], {"anger": 1})
+        enemies.switch_phase(self.game, GM, token, "guard")
+        self.assertEqual(self.actor(token)["resists"]["Огонь"], 20)
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "kalista_save.json"
+            write_state(path, self.game, revision(""), e.migrate_save)
+            cold, _ = load_current_state(path)
+            self.assertEqual(e.participant(cold, token)[enemies.INSTANCE], self.actor(token)[enemies.INSTANCE])
+            self.assertEqual(cold["turn_order"], self.game["turn_order"])
+
+    def test_template_rewards_permissions_and_restore(self):
+        import kalista_enemy_templates as enemies
+        import kalista_item_loot as loot
+        import kalista_items as items
+
+        legacy = deepcopy(self.game["enemies"][0])
+        reward = items.put_template(self.game, GM, item_template("Ключ"))
+        table = loot.put_table(self.game, GM, dict(name="Ключница", rolls=0, empty_weight=0, entries=[
+            dict(item=reward, minimum=1, maximum=1, weight=0, guaranteed=True)]))
+        ident = enemies.put_template(self.game, GM, dict(name="Смотритель", level=25, loot_table=table,
+                                                       xp=100, currency={"gold": 3}))
+        token = enemies.add_enemy(self.game, GM, ident)
+        self.assertEqual(self.game["enemies"][0], legacy)
+        e.start_combat(self.game)
+        with self.assertRaises(ValueError):
+            enemies.activate(self.game, PLAYER, token, "rage_strike")
+        r.gm_damage(self.game, token, self.hp(token), "Физический", final=True)
+        e.end_combat(self.game)
+        source, = loot.catalog(self.game)["drafts"]
+        self.assertEqual(loot.catalog(self.game)["drafts"][source]["rows"], {reward: 1})
+        gold = self.actor("player")["gold"]
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "kalista_save.json"
+            rev = write_state(path, self.game, revision(""), e.migrate_save)
+            snapshot = create_snapshot(path)
+            with self.assertRaises(ValueError):
+                enemies.write_operation(path, PLAYER, rev, enemies.add_enemy, ident)
+            with self.assertRaises(StaleState):
+                enemies.write_operation(path, GM, revision(""), enemies.add_enemy, ident)
+            _, issued = items.write_item_operation(path, GM, rev, loot.resolve, source, recipient=HERO_ID,
+                                                   currency={"gold": 4})
+            cold, _ = load_current_state(path)
+            self.assertEqual(e.participant(cold, "player")["gold"], gold + 4)
+            with self.assertRaisesRegex(ValueError, "уже обработан"):
+                items.write_item_operation(path, GM, issued, loot.resolve, source, recipient=HERO_ID)
+            undo_state(path, issued, e.migrate_save)
+            undone, rev = load_current_state(path)
+            self.assertEqual(undone, self.game)
+            restore_snapshot(path, snapshot, rev, e.migrate_save)
+            restored, _ = load_current_state(path)
+            self.assertEqual(e.participant(restored, "player")["gold"], gold)
+            self.assertEqual(loot.catalog(restored)["drafts"][source]["status"], "pending")
+
+        import kalista_scenarios as scenarios
+
+        campaign = e.migrate_save(e.DEFAULT)
+        catalog_id = enemies.put_template(campaign, GM, dict(name="Страж сцены", level=3))
+        definition = scenarios.new_scenario(GM, "Пограничье")
+        scenarios.put_enemy(definition, GM, "guard", dict(name="Страж", catalog_template=catalog_id))
+        scene = scenarios.create_scene(definition, GM, "Бой", opponents=[dict(template="guard")])
+        scenarios.set_initial_scene(definition, GM, scene)
+        scenarios.install_scenario(campaign, GM, definition)
+        scenarios.start_encounter(campaign, GM)
+        guard, = campaign["enemies"]
+        self.assertEqual(guard[enemies.INSTANCE]["template"], catalog_id)
+
     def test_kalista_catalog_equipment_and_cold_load(self):
         from shutil import copyfile
         from streamlit.testing.v1 import AppTest

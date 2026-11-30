@@ -420,6 +420,8 @@ def _definition_editor(data, identity, catalog, root, revision, write):
     record = dict(name=name, description=description, activation=activation, trigger=trigger, targets=targets,
                   conditions=conditions, enabled=enabled, effects=effects, chance=chance/100, costs=costs,
                   cooldown=cooldown, charges=charges, limits=limits)
+    if "metadata" in old:
+        record["metadata"] = old["metadata"]
     if role:
         record["trigger_actor"] = role
     if manual and not _input(st.checkbox, "Расходовать действие хода", value=old.get("counts_action", True), key=prefix+"consume-action"):

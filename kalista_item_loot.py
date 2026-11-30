@@ -62,8 +62,15 @@ def validate(data):
         for table in a._mapping(component[key], "Привязки таблиц").values():
             a._reference(table, tables, "Таблица добычи")
     for draft in a._mapping(component["drafts"], "Черновики добычи").values():
-        a._object(draft, {"table", "status", "rows"}, "Черновик добычи")
-        a._reference(draft["table"], tables, "Таблица добычи")
+        a._object(draft, {"table", "status", "rows"}, "Черновик добычи", {"currency"})
+        if draft["table"] is not None:
+            a._reference(draft["table"], tables, "Таблица добычи")
+        elif not draft.get("currency"):
+            raise ValueError("В черновике добычи нет таблицы или валюты")
+        if "currency" in draft:
+            from kalista_enemy_templates import _currency
+
+            _currency(draft["currency"])
         a._choice(draft["status"], {"pending", "issued", "discarded"}, "Состояние добычи")
         _result(data, draft["rows"])
 
@@ -115,10 +122,10 @@ def reward_targets(data, kind):
     raise ValueError("Неизвестный вид награды")
 
 
-def _queue(data, table, source):
+def _queue(data, table, source, *, currency=None):
     if source in catalog(data)["drafts"]:
         return source
-    row = catalog(data)["tables"][table]
+    row = catalog(data)["tables"][table] if table is not None else {"entries": [], "rolls": 0, "empty_weight": 0}
     guaranteed = [entry for entry in row["entries"] if entry["guaranteed"]]
     pool = [entry for entry in row["entries"] if not entry["guaranteed"]]
     weights = [entry["weight"] for entry in pool] + [row["empty_weight"]]
@@ -127,7 +134,10 @@ def _queue(data, table, source):
     for entry in guaranteed + drawn:
         if entry is not None:
             totals[entry["item"]] += randint(entry["minimum"], entry["maximum"])
-    _edit(data)["drafts"][source] = dict(table=table, status="pending", rows=dict(totals))
+    draft = dict(table=table, status="pending", rows=dict(totals))
+    if currency:
+        draft["currency"] = deepcopy(currency)
+    _edit(data)["drafts"][source] = draft
     return source
 
 
@@ -143,7 +153,7 @@ def queue_reward(data, kind, target, source):
         _queue(data, table, source)
 
 
-def resolve(data, identity, source, *, recipient=None, rows=None):
+def resolve(data, identity, source, *, recipient=None, rows=None, currency=None):
     a._gm(identity)
     draft = catalog(data)["drafts"].get(source)
     if not draft or draft["status"] != "pending":
@@ -155,5 +165,16 @@ def resolve(data, identity, source, *, recipient=None, rows=None):
     _result(data, rows)
     candidate = deepcopy(data)
     items.grant_items(candidate, identity, [recipient], rows)
-    catalog(candidate)["drafts"][source].update(status="issued", rows=deepcopy(rows))
+    record = catalog(candidate)["drafts"][source]
+    record.update(status="issued", rows=deepcopy(rows))
+    if "currency" in draft or currency is not None:
+        from kalista_enemy_templates import _currency
+
+        amount = draft.get("currency", {}) if currency is None else currency
+        _currency(amount)
+        actor = items._sheet(candidate, recipient)
+        purse = actor["sheet_profile"]["currency"] if actor.get("sheet_profile") else actor
+        for key, value in amount.items():
+            purse[key] += value
+        record["currency"] = deepcopy(amount) or dict.fromkeys(draft.get("currency", {"gold": 0}), 0)
     items._publish(data, candidate)

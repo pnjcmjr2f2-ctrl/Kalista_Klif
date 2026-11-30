@@ -20,7 +20,7 @@ TRIGGERS = frozenset({
     "damage_received", "spell_cast", "resource_spent", "resource_restored",
     "hp_changed", "death", "rest", "action_resolved",
 })
-EVENT_ORIGINS = frozenset({"manual", "attack", "spell", "item", "status", "ability", "counterattack", "system"})
+EVENT_ORIGINS = frozenset({"manual", "attack", "spell", "item", "status", "ability", "counterattack", "system", "phase"})
 ATTACK_TYPES = frozenset({"melee", "ranged", "spell"})
 ACTORS = frozenset({"owner", "source", "target"})
 TARGETS = ACTORS | {"selected", "allies", "enemies"}
@@ -310,7 +310,11 @@ def _effect_value(effect, value):
 
 
 def _ability(record, abilities, resources):
-    _object(record, ABILITY_FIELDS, "Способность", {"trigger_actor", "reaction_timing", "counts_action"})
+    _object(record, ABILITY_FIELDS, "Способность", {"trigger_actor", "reaction_timing", "counts_action", "metadata"})
+    if "metadata" in record:
+        from kalista_enemy_templates import validate_metadata
+
+        validate_metadata(record["metadata"])
     if "counts_action" in record:
         _boolean(record["counts_action"], "Расход действия")
         if record["activation"] != "active":

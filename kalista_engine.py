@@ -210,25 +210,26 @@ def recalc(d):
         initialize(d)
 
 
-def gen_enemy(level, size, elite, boss=False, strength=1.0):
+def gen_enemy(level, size, elite, boss=False, strength=1.0, *, rng=None):
     """Encounter baseline; independent HP/damage ranks avoid armor-only sponges."""
+    rng = random if rng is None else rng
     nonnegative_int(level,'Уровень врага')
     if level<1 or level>MAX_LEVEL:raise ValueError('Уровень врага вне диапазона')
     if isinstance(strength,bool) or not isinstance(strength,(int,float)) or not math.isfinite(strength) or not .5<=strength<=3:raise ValueError('Сила врага должна быть от 0.5 до 3')
     sm = {"Мелкий":0.6,"Обычный":1.0,"Крупный":1.5,"Огромный":2.2}.get(size,1.0)
     hp_rank,damage_rank,armor_rank=(4.,1.6,1.5) if boss else (1.8,1.25,1.2) if elite else (1.,1.,1.)
-    hp = max(1,round((100+level*45)*sm*hp_rank*strength*random.uniform(.95,1.05)))
-    armor = round((10+level*12)*sm*armor_rank*random.uniform(.95,1.05))
-    atk = max(1,round((25+level*14)*sm*damage_rank*strength*random.uniform(.95,1.05)))
+    hp = max(1,round((100+level*45)*sm*hp_rank*strength*rng.uniform(.95,1.05)))
+    armor = round((10+level*12)*sm*armor_rank*rng.uniform(.95,1.05))
+    atk = max(1,round((25+level*14)*sm*damage_rank*strength*rng.uniform(.95,1.05)))
     # One strong and one weak school; no all-school immunity at high levels.
-    resists = {el:round(min(45,10+level*.8)*random.uniform(.7,1.1)) for el in ELEMENTS}
-    main,weak=random.sample(ELEMENTS,2)
+    resists = {el:round(min(45,10+level*.8)*rng.uniform(.7,1.1)) for el in ELEMENTS}
+    main,weak=rng.sample(ELEMENTS,2)
     resists[main]=min(75,resists[main]+20+(10 if boss else 5 if elite else 0))
     resists[weak]=round(resists[weak]*.35)
     return {
         "hp":hp,"hp_max":hp,"armor":armor,"attack_damage":atk,
         "attack_type":"Физический","resists":resists,"dots":[],
-        "initiative":max(0,int(8+level*.6+random.randint(-3,5))),
+        "initiative":max(0,int(8+level*.6+rng.randint(-3,5))),
         "balance_version":46,"strength_factor":float(strength),
     }
 
@@ -640,6 +641,12 @@ def validate_current_save(data):
         from kalista_items import validate_items
 
         validate_items(data)
+        if ("enemy_templates" in data or "scenario" in data
+                or any({"enemy_template_state", "enemy_catalog_gear", "custom_ability_state"} & row.keys()
+                       for row in data["enemies"] + data.get("defeated_enemies", []))):
+            from kalista_enemy_templates import validate
+
+            validate(data)
         if "item_loot" in data:
             from kalista_item_loot import validate
 
@@ -1159,6 +1166,8 @@ def finish_round(data):
             spell["cd_left"] -= 1
     ability_runtime.lifecycle(data, "round_end")
     data["round"] += 1
+    if "enemy_templates" in data:
+        ability_runtime.emit(data, "round_start", origin="system")
     data["turn_order"] = build_turn_order(data)
     data["current_turn"] = 0
     messages.append(f"=== Раунд {data['round']} ===")
@@ -1665,9 +1674,11 @@ def start_combat(data):
 
 
 @ability_runtime.atomic
-def _start_combat(data):
+def _start_combat(data, *, encounter=None):
     data["recent_actions"]=[]
     begin_rewards(data)
+    if encounter is not None:
+        data["scenario_progress"]["encounter"] = {**encounter, "battle_id": data["battle_rewards"]["id"]}
     for _,target in participants(data):
         target['eye_damage_boost']=False;target['defensive_stance']=False;target['eye_used']=False;target['movement_used']=False
     data["combat_active"] = True
@@ -1675,7 +1686,13 @@ def _start_combat(data):
         for effect in target.get("effects", []): effect["applied_round"] = 0
     data["round"] = 1
     participant(data, "player")["player_turns_started"] = 0
+    if "enemy_templates" in data:
+        from kalista_enemy_templates import prepare_combat
+
+        prepare_combat(data)
     ability_runtime.lifecycle(data, "combat_start")
+    if "enemy_templates" in data:
+        ability_runtime.emit(data, "round_start", origin="system")
     data["turn_order"] = build_turn_order(data)
     data["current_turn"] = 0
     return ["=== Бой начат. Раунд 1 ==="] + begin_actor_turn(data)

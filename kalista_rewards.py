@@ -20,6 +20,8 @@ def begin_rewards(data):
 
 def register_enemy(data,enemy):
     state=data.get('battle_rewards')
+    if not enemy.get('enemy_template_state', {}).get('rewarded', True):
+        return
     if state and not state['settled'] and enemy['hp']>0 and enemy.get('side','Враг')=='Враг' and enemy['id'] not in state['eligible']:
         state['eligible'].append(enemy['id'])
 
@@ -31,7 +33,7 @@ def xp_share(enemy,hero_level,party_size):
     high=level>=hero_level+15
     effective=min(level,hero_level+14) if high else level
     multiplier=5 if enemy.get('is_boss') else 2 if enemy.get('is_elite') else 1
-    base=round(5*effective**1.2)*multiplier
+    base=enemy.get('enemy_template_state', {}).get('reward', {}).get('xp', round(5*effective**1.2)*multiplier)
     return floor(base*(.25 if high else 1)/max(1,party_size)),('слишком сильный враг: ограничение уровня и ×25%' if high else 'обычная награда')
 
 def settle_rewards(data):
@@ -60,11 +62,16 @@ def settle_rewards(data):
         else:
             recalc_player(target, owner=equipment_owner(data, token), data=data)
         summary['heroes'].append(dict(token=token,name=member['name'],xp=amount,level_before=before,level_after=character['level'],free_points=gained*4,details=details))
-    roll_battle_loot(data,state,fallen)
-    if "item_loot" in data:
-        from kalista_item_loot import queue_reward
+    roll_battle_loot(data, state, [row for row in fallen
+                                  if not row.get("enemy_template_state", {}).get("reward", {}).get("loot_table")])
+    if "item_loot" in data or "enemy_templates" in data:
+        from kalista_item_loot import _queue, catalog
 
+        bindings = catalog(data)["enemies"]
         for enemy in fallen:
-            queue_reward(data, "enemies", str(enemy["id"]), f'{state["id"]}:{enemy["id"]}')
+            reward = enemy.get("enemy_template_state", {}).get("reward", {})
+            table = reward.get("loot_table") or bindings.get(str(enemy["id"]))
+            if table is not None or reward.get("currency"):
+                _queue(data, table, f'{state["id"]}:{enemy["id"]}', currency=reward.get("currency"))
     state['settled']=True;data['last_battle_reward']=summary
     return summary

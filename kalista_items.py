@@ -41,7 +41,7 @@ def _rows(actor, collection):
         if collection == "equipment":
             return [*actor["equipment"].values(), *actor.get("equipment_reserve", ())]
         return actor["inventory"]
-    return (actor.get("sheet_profile") or {}).get(collection, ())
+    return (actor.get("sheet_profile") or actor.get("enemy_catalog_gear") or {}).get(collection, ())
 
 
 def _sheet(data, character_id, campaign_id=None):
@@ -131,7 +131,11 @@ def _bundle(data, record):
 def _template(data, row):
     abilities._object(row, {"name", "description", "category", "slot", "rarity", "bonuses",
                              "price", "min_level", "stackable", "abilities", "resources",
-                             "use_ability", "charges", "scaling"}, "Шаблон предмета")
+                             "use_ability", "charges", "scaling"}, "Шаблон предмета", {"metadata"})
+    if "metadata" in row:
+        from kalista_enemy_templates import validate_metadata
+
+        validate_metadata(row["metadata"])
     abilities._text(row["name"], "Название предмета", required=True)
     abilities._text(row["description"], "Описание предмета")
     abilities._choice(row["category"], CATEGORIES, "Категория предмета")
@@ -372,21 +376,26 @@ def validate_items(data):
                 _validate_states(data, meta["states"])
                 if set(meta["states"]) != set(_use_ids(spec)):
                     raise ValueError("Не совпадают свойства и состояние экземпляра")
-        for source, states in abilities._mapping(actor.get(SETS, {}), "Состояния комплектов").items():
-            _validate_states(data, states)
-            set_id, _, threshold = source.rpartition(":")
-            if (set_id not in catalog["sets"] or not threshold.isdecimal()
-                    or not any(str(tier["count"]) == threshold for tier in catalog["sets"][set_id]["tiers"])):
-                raise ValueError("Не найден порог сохранённого комплекта")
-        balances = actor.get(abilities.OWNER_STATE, {}).get("resources", {})
-        _refs(actor.get(DORMANT, []), balances, "Запасы экипировки")
-        for row in _active_bundles(data, actor):
-            _refs(row["resources"], balances, "Активные ресурсы экипировки")
-        for source, tier in _tiers(data, actor):
-            if _hero(actor):
-                _hero_stats(tier["bonuses"])
-            if set(tier["abilities"]) - actor.get(SETS, {}).get(source, {}).keys():
-                raise ValueError("Отсутствует состояние активного комплекта")
+        validate_source_states(data, actor)
+
+
+def validate_source_states(data, actor):
+    catalog = _catalog(data)
+    for source, states in abilities._mapping(actor.get(SETS, {}), "Состояния комплектов").items():
+        _validate_states(data, states)
+        set_id, _, threshold = source.rpartition(":")
+        if (set_id not in catalog["sets"] or not threshold.isdecimal()
+                or not any(str(tier["count"]) == threshold for tier in catalog["sets"][set_id]["tiers"])):
+            raise ValueError("Не найден порог сохранённого комплекта")
+    balances = actor.get(abilities.OWNER_STATE, {}).get("resources", {})
+    _refs(actor.get(DORMANT, []), balances, "Запасы экипировки")
+    for row in _active_bundles(data, actor):
+        _refs(row["resources"], balances, "Активные ресурсы экипировки")
+    for source, tier in _tiers(data, actor):
+        if _hero(actor):
+            _hero_stats(tier["bonuses"])
+        if set(tier["abilities"]) - actor.get(SETS, {}).get(source, {}).keys():
+            raise ValueError("Отсутствует состояние активного комплекта")
 
 
 def _publish(data, candidate):
@@ -441,6 +450,10 @@ def put_set(data, identity, record, *, set_id=None, update=False):
 def create_instance(data, identity, template_id, *, quantity=1):
     abilities._gm(identity)
     _outside(data)
+    return _make_instance(data, template_id, quantity)
+
+
+def _make_instance(data, template_id, quantity):
     records = _catalog(data)["templates"]
     abilities._reference(template_id, records, "Шаблон")
     spec = deepcopy(records[template_id])
@@ -640,6 +653,10 @@ def _controller(data, identity, character_id):
 
 def _usable_item(data, character_id, item_id, campaign_id):
     actor = _sheet(data, character_id, campaign_id)
+    return _usable_item_for(actor, item_id)
+
+
+def _usable_item_for(actor, item_id):
     item = _find(actor, item_id, "inventory")
     meta = item[INSTANCE]
     spec = meta["snapshot"]
@@ -685,17 +702,22 @@ def use_item(data, identity, character_id, item_id, *, target=None, campaign_id=
         ability_id = spec["use_ability"]
         if not _activate(candidate, identity, character_id, ability_id, target, item=item):
             return False
-        if spec["charges"]:
-            meta["charges_left"] -= 1
-            if meta["charges_left"] == 0:
-                item["qty"] = 0
-        else:
-            item["qty"] -= 1
+        _spend_item(item)
         return True
 
     if CATALOG not in data or abilities.COMPONENT not in data:
         raise ValueError("У предмета нет применяемой способности")
     return apply(data)
+
+
+def _spend_item(item):
+    meta = item[INSTANCE]
+    if meta["snapshot"]["charges"]:
+        meta["charges_left"] -= 1
+        if meta["charges_left"] == 0:
+            item["qty"] = 0
+    else:
+        item["qty"] -= 1
 
 
 def protect_sheet_items(previous, replacement, *, equipment=False, combat=False, level=1):

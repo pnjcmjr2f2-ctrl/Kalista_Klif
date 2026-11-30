@@ -61,6 +61,14 @@ def _scene_record(scene, status="Подготовка"):
 
 
 def _validate_enemy(enemy):
+    if "catalog_template" in enemy:
+        from kalista_abilities import _id
+
+        _id(enemy["catalog_template"], "Шаблон каталога противников")
+        if set(enemy) != {"name", "catalog_template"}:
+            raise ValueError("Неверная ссылка на шаблон каталога противников")
+        _text(enemy.get("name"), True)
+        return
     engine.validate_tree(enemy, dict(name="", hp=0, hp_max=1, armor=0, attack_damage=0,
                                      attack_type="", initiative=0, resists={}, equipment=[],
                                      is_elite=False, is_boss=False, side=""))
@@ -373,6 +381,13 @@ def _activate(data, scene_id):
         engine.scene_record(data, previous)["status"] = "Завершена"
         removed = {f"enemy:{enemy['id']}" for enemy in data["enemies"]
                    if enemy.get("scenario_scene_id") == previous}
+        if "enemy_templates" in data:
+            from kalista_ability_runtime import TIMED, _remove, _timed_actors
+
+            for token, actor in _timed_actors(data):
+                for effect in list(actor.get(TIMED, ())):
+                    if effect["owner"] in removed:
+                        _remove(data, token, effect)
         data["enemies"] = [enemy for enemy in data["enemies"] if f"enemy:{enemy['id']}" not in removed]
         data["initiative_overrides"] = {token: value for token, value in data["initiative_overrides"].items()
                                         if token not in removed}
@@ -552,7 +567,23 @@ def _place_opponents(candidate, definition, scene):
     known_ids = {enemy["id"] for key in ("enemies", "defeated_enemies") for enemy in candidate.get(key, [])}
     next_id = max(candidate["next_enemy_id"], max(known_ids, default=0) + 1)
     for placement in scene["opponents"]:
-        enemy = deepcopy(definition["enemies"][placement["template"]])
+        record = definition["enemies"][placement["template"]]
+        if "catalog_template" in record:
+            from kalista_enemy_templates import _spawn
+
+            candidate["next_enemy_id"] = next_id
+            candidate.setdefault("positions", {}).update(positions)
+            token = _spawn(candidate, record["catalog_template"], position=placement.get("position"))
+            identifier = int(token.split(":")[1])
+            candidate["enemies"][-1]["scenario_scene_id"] = scene["id"]
+            enemy_ids.append(identifier)
+            if "item_loot" in candidate:
+                from kalista_item_loot import bind_spawn
+
+                bind_spawn(candidate, definition["id"], placement["template"], identifier)
+            next_id = candidate["next_enemy_id"]
+            continue
+        enemy = deepcopy(record)
         enemy.update(id=next_id, effects=[], dots=[], side="Враг", scenario_scene_id=scene["id"])
         candidate["enemies"].append(enemy)
         if "item_loot" in candidate:
@@ -597,11 +628,10 @@ def start_encounter(data, identity):
     candidate = deepcopy(data)
     enemy_ids = _place_opponents(candidate, definition, scene)
     engine.validate_action_state(candidate)
-    messages = engine._start_combat(candidate)
-    candidate["scenario_progress"]["encounter"] = dict(
-        scene=scene["id"], enemy_ids=enemy_ids, battle_id=candidate["battle_rewards"]["id"],
+    messages = engine._start_combat(candidate, encounter=dict(
+        scene=scene["id"], enemy_ids=enemy_ids,
         reward_scene=dict(id=scene["id"], name=scene["name"]), rewards=deepcopy(scene["rewards"]),
-    )
+    ))
     _publish(data, candidate)
     return messages
 

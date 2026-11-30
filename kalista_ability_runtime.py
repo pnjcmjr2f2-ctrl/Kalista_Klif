@@ -49,6 +49,8 @@ def _balance(data, actor, key):
 
 
 def enabled(data):
+    if any("enemy_template_state" in enemy for enemy in data["enemies"]):
+        return True
     component = data.get(COMPONENT)
     if not component:
         return False
@@ -455,7 +457,10 @@ def _continuous(definition):
 
 
 def _owners(data):
-    return sorted(character_bindings(data).items(), key=lambda entry: entry[1])
+    players = sorted(character_bindings(data).items(), key=lambda entry: entry[1])
+    enemies = [(f"enemy:{row['id']}", f"enemy:{row['id']}") for row in data["enemies"]
+               if "enemy_template_state" in row]
+    return players + enemies
 
 
 def _timed_actors(data):
@@ -484,7 +489,7 @@ def emit(data, trigger, **context):
 
 def _dispatch(data, trigger, event, *, deferred=False):
     existing = {id(row) for _, actor in _timed_actors(data) for row in actor.get(TIMED, ())}
-    definitions = data[COMPONENT]["abilities"]
+    definitions = data.get(COMPONENT, {}).get("abilities", {})
     for owner, character_id in _owners(data):
         actor = e.participant(data, owner)
         state = actor.get(OWNER_STATE, {})
@@ -500,6 +505,10 @@ def _dispatch(data, trigger, event, *, deferred=False):
                     _resource_rule(data, owner, key, trigger)
     if not deferred and trigger != "attack_attempt":
         consume(data, event, once=False, ordinal=existing)
+        if "enemy_templates" in data:
+            from kalista_enemy_templates import phase_event
+
+            phase_event(data, event)
 
 
 
@@ -535,7 +544,10 @@ def prune_timed(data):
 def validate_runtime(data):
     from kalista_abilities import _choice, _conditions, _duration, _id, _integer, _number, _object, _sequence, _text
 
-    owners = character_bindings(data)
+    owners = dict(_owners(data))
+    archived = {f"enemy:{row['id']}": row for row in data.get("defeated_enemies", ())
+                if "enemy_template_state" in row}
+    owners.update(archived)
     component = data[COMPONENT]
     for _, actor in _timed_actors(data):
         if TIMED not in actor:
@@ -552,7 +564,7 @@ def validate_runtime(data):
                 _text(row["item_source"], "Источник предмета", required=True)
                 from kalista_items import consumable_sources
 
-                actor_owner = e.participant(data, row["owner"])
+                actor_owner = archived.get(row["owner"]) or e.participant(data, row["owner"])
                 sources = [*_sources(data, actor_owner, inactive=True), *consumable_sources(actor_owner)]
                 if not any(source == row["item_source"] and ident == row["ability"]
                            for source, ident, _ in sources):
@@ -846,12 +858,18 @@ def notify_change(data, token, before_hp, before_mana, *, rest=False, origin="sy
         e.refresh_turn_order(data)
 
 
-def _activation(data, identity, character_id, ability_id, target, *, item=None):
+def _activation(data, identity, character_id, ability_id, target, *, item=None, enemy_token=None):
     bindings = character_bindings(data)
     if not isinstance(identity, Identity) or (identity.role == "gm" and identity.controller_id != "gm"):
         raise ValueError("Требуется авторизованный контроллер")
-    require_character(data, identity, character_id)
-    owner = next(token for token, key in bindings.items() if key == character_id)
+    if enemy_token is None:
+        require_character(data, identity, character_id)
+        owner = next(token for token, key in bindings.items() if key == character_id)
+    else:
+        from kalista_enemy_templates import _gm_enemy
+
+        _gm_enemy(data, identity, enemy_token)
+        owner = enemy_token
     definition = data.get(COMPONENT, {}).get("abilities", {}).get(ability_id)
     if not definition or definition["trigger"] != "manual":
         raise ValueError("Способность не поддерживает ручную активацию")
@@ -911,8 +929,9 @@ def activate(data, identity, character_id, ability_id, *, target=None):
     return _activate(data, identity, character_id, ability_id, target)
 
 
-def _activate(data, identity, character_id, ability_id, target, *, item=None):
-    owner, definition, event, entry, source = _activation(data, identity, character_id, ability_id, target, item=item)
+def _activate(data, identity, character_id, ability_id, target, *, item=None, enemy_token=None):
+    owner, definition, event, entry, source = _activation(
+        data, identity, character_id, ability_id, target, item=item, enemy_token=enemy_token)
     if not _run(data, owner, ability_id, definition, event, entry, manual=True, source=source):
         return False
     emit(data, "manual", origin=event["origin"], source=owner, target=target, ability_id=ability_id)
