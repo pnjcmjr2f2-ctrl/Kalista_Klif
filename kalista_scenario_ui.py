@@ -113,7 +113,7 @@ def _general(data, identity, drafts, campaign, prefix, revision, commit):
         st.rerun()
 
 
-def _scene(draft, identity, prefix, key):
+def _scene(data, draft, identity, prefix, key):
     definition = draft["definition"]
     ident = _pick("Сцена", definition["scenes"], prefix+"scene", blank="Новая сцена")
     scene = definition["scenes"].get(ident, {})
@@ -155,6 +155,34 @@ def _scene(draft, identity, prefix, key):
                 placements.extend(existing[:number])
                 placements.extend({"template": template} for _ in range(number - len(existing)))
             _edit(draft, identity, core.update_scene, ident, opponents=placements)
+    catalog_rows = [index for index, row in enumerate(scene["opponents"])
+                    if "catalog_template" in definition["enemies"][row["template"]]]
+    if catalog_rows:
+        from kalista_item_loot import catalog as reward_catalog
+
+        tables = reward_catalog(data)["tables"]
+        choices = {"": "По шаблону", **{key: row["name"] for key, row in tables.items()}}
+        with st.form(key+ident+"catalog-levels"):
+            placements = deepcopy(scene["opponents"])
+            for index in catalog_rows:
+                row = placements[index]
+                label = definition["enemies"][row["template"]]["name"]
+                level = st.number_input(f"Уровень · {label} #{index+1} (0 — по шаблону)",
+                                        0, e.MAX_LEVEL, row.get("level", 0))
+                if level:
+                    row["level"] = level
+                else:
+                    row.pop("level", None)
+                old = row.get("loot_table", "")
+                table = st.selectbox(f"Добыча · {label} #{index+1}", list(choices),
+                                     index=list(choices).index(old) if old in choices else 0,
+                                     format_func=choices.__getitem__)
+                if table:
+                    row["loot_table"] = table
+                else:
+                    row.pop("loot_table", None)
+            if st.form_submit_button("Сохранить уровни и добычу столкновения"):
+                _edit(draft, identity, core.update_scene, ident, opponents=placements)
 
 
 def _npc(data, draft, identity, prefix, key):
@@ -180,11 +208,26 @@ def _npc(data, draft, identity, prefix, key):
             _edit(draft, identity, core.put_npc, ident or uuid4().hex, name, update=bool(ident), **fields)
 
 
-def _enemy(draft, identity, prefix, key):
+def _enemy(data, draft, identity, prefix, key):
     enemies = draft["definition"]["enemies"]
     ident = _pick("Шаблон противника", enemies, prefix+"enemy", blank="Новый шаблон")
     record = enemies.get(ident, {})
     form_key = key+ident+"enemy"
+    from kalista_enemy_templates import definitions as enemy_catalog
+
+    records = enemy_catalog(data)
+    if records:
+        with st.form(form_key+"catalog"):
+            selected = st.selectbox("Расширенный шаблон каталога", list(records),
+                                    index=list(records).index(record["catalog_template"])
+                                    if record.get("catalog_template") in records else 0,
+                                    format_func=lambda value: records[value]["name"])
+            if st.form_submit_button("Подключить шаблон каталога"):
+                _edit(draft, identity, core.put_enemy, ident or uuid4().hex,
+                      {"name": records[selected]["name"], "catalog_template": selected}, update=bool(ident))
+    if "catalog_template" in record:
+        st.caption("Характеристики, способности и добыча берутся из каталога противников.")
+        return
     with st.form(form_key):
         name = st.text_input("Имя противника", record.get("name", ""))
         description = st.text_area("Описание противника", record.get("description", ""))
@@ -489,11 +532,11 @@ def render(data, campaign, revision, commit, loot):
     key = f'{prefix}{draft["widget_id"]}:{draft["epoch"]}:'
     try:
         if section == "Сцены":
-            _scene(draft, identity, prefix, key)
+            _scene(data, draft, identity, prefix, key)
         elif section == "NPC":
             _npc(data, draft, identity, prefix, key)
         elif section == "Противники":
-            _enemy(draft, identity, prefix, key)
+            _enemy(data, draft, identity, prefix, key)
         elif section == "Карты":
             _maps(data, draft, identity, prefix, key)
         elif section == "Квесты и награды":

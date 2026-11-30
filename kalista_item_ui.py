@@ -106,8 +106,9 @@ def _templates(data, records, owners, root, revision, write, campaign):
     record = dict(name=name, description=description, category=category, slot=slot, rarity=rarity, price=price,
                   min_level=minimum, bonuses=bonuses, scaling=scaling, abilities=ability_ids, resources=resource_ids,
                   use_ability=use, charges=charges, stackable=stack)
-    if "metadata" in old:
-        record["metadata"] = old["metadata"]
+    metadata = ui._generation_metadata(prefix+"generation:", old.get("metadata", {}))
+    if metadata:
+        record["metadata"] = metadata
     with st.container(border=True):
         level = ui._count("Уровень предпросмотра", prefix+"preview", 1, 1, a.MAX_LEVEL)
         try:
@@ -320,13 +321,25 @@ def _loot(data, templates, owners, root, revision, write):
         if draft["status"] != "pending":
             continue
         key = f"{root}draft:{source}:"
-        with st.expander("На выдачу · "+names.get(draft["table"], "Валюта"), expanded=True):
+        with st.expander("На выдачу · "+names.get(draft["table"], "Экипировка и монеты"), expanded=True):
             seen_draft = ui._form_revision(key, revision)
             st.caption("До подтверждения инвентарь не меняется.")
             selected = ui._many("Результат броска", item_names, key+"items", draft["rows"])
             rows = {template: ui._count("Количество · "+item_names[template], key+template,
                                         draft["rows"].get(template, 1), 1, loot.MAX_UNITS)
                     for template in selected}
+            equipment = None
+            if "equipment" in draft:
+                from kalista_enemy_drops import pending_items
+
+                found = pending_items(data, draft)
+                equipment = ui._many("Выпавшая экипировка", ui._names(found), key+"equipment", list(found))
+                if owners:
+                    equipment = {ident: ui._pick("Кому · "+found[ident]["name"],
+                                  {"": "Общий получатель", **owners}, key+"gear-owner:"+ident)
+                                 for ident in equipment}
+                for ident in equipment:
+                    describe_instance(data, found[ident], found[ident].get("growth", {}).get("last_level", 1))
             currency = None
             if "currency" in draft:
                 currency = {field: ui._count(label, key+field, draft["currency"].get(field, 0), maximum=10**12)
@@ -334,7 +347,10 @@ def _loot(data, templates, owners, root, revision, write):
             recipient = ui._pick("Получатель добычи", owners, key+"recipient") if owners else None
             if ui._button("Подтвердить добычу", key=key+"issue",
                           disabled=seen_draft != revision or not recipient or data["combat_active"]):
-                ui._commit(write, key, seen_draft, loot.resolve, source, recipient=recipient, rows=rows, currency=currency)
+                if isinstance(equipment, dict):
+                    equipment = {ident: owner or recipient for ident, owner in equipment.items()}
+                ui._commit(write, key, seen_draft, loot.resolve, source, recipient=recipient,
+                           rows=rows, currency=currency, equipment=equipment)
             if ui._button("Отказаться от добычи", key=key+"discard", disabled=seen_draft != revision):
                 ui._commit(write, key, seen_draft, loot.resolve, source)
 

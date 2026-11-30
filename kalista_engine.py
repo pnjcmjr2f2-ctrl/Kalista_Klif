@@ -647,6 +647,10 @@ def validate_current_save(data):
             from kalista_enemy_templates import validate
 
             validate(data)
+        if "enemy_drops" in data:
+            from kalista_enemy_drops import validate_settings
+
+            validate_settings(data["enemy_drops"])
         if "item_loot" in data:
             from kalista_item_loot import validate
 

@@ -294,7 +294,7 @@ def copy_template(data, identity, ident, name, *, new_id=None):
 
 def _spawn(data, template, *, level=None, position=None, initiative=None, summoned=False, rewarded=True):
     a._reference(template, definitions(data), "Шаблон противника")
-    enemy = _build(data, template, level)
+    enemy = _build(data, template, level, rng=Random())
     ident = data["next_enemy_id"]
     while any(row["id"] == ident for key in ("enemies", "defeated_enemies") for row in data.get(key, ())):
         ident += 1
@@ -326,6 +326,39 @@ def add_enemy(data, identity, template, *, level=None, position=None):
     token = _spawn(candidate, template, level=level, position=position)
     items._publish(data, candidate)
     return token
+
+
+def put_archetype(data, identity, ident, record):
+    from kalista_enemy_generation import PROFILES, validate_profile
+
+    a._gm(identity)
+    items._outside(data)
+    a._id(ident, "ID архетипа")
+    if ident in PROFILES:
+        raise ValueError("Встроенный профиль архетипа доступен для копирования")
+    validate_profile(record)
+    candidate = deepcopy(data)
+    catalogue = candidate.setdefault(KEY, {"version": 1, "templates": {}})
+    catalogue.setdefault("archetypes", {})[ident] = deepcopy(record)
+    items._publish(data, candidate)
+
+
+def add_group(data, identity, drafts):
+    """Publish new templates and their independent instances in one operation."""
+    a._gm(identity)
+    a._sequence(drafts, "Группа противников", nonempty=True)
+    if len(drafts) > 24:
+        raise ValueError("В группе допускается до 24 противников")
+    candidate = deepcopy(data)
+    catalogue = candidate.setdefault(KEY, {"version": 1, "templates": {}})
+    tokens = []
+    for draft in drafts:
+        ident = uuid4().hex
+        _definition(candidate, draft, catalogue["templates"])
+        catalogue["templates"][ident] = deepcopy(draft)
+        tokens.append(_spawn(candidate, ident))
+    items._publish(data, candidate)
+    return tokens
 
 
 def _reinforce(data, token, spec):
@@ -514,7 +547,9 @@ def write_operation(path, identity, expected_revision, operation, *args, **kwarg
     from kalista_storage import StaleState, read_state, write_state
 
     a._gm(identity)
-    if operation not in (put_template, copy_template, add_enemy, activate, switch_phase, summon):
+    from kalista_enemy_drops import configure, put_settings
+
+    if operation not in (put_template, copy_template, add_enemy, activate, switch_phase, summon, configure, put_settings, put_archetype, add_group):
         raise ValueError("Неизвестная операция с противником")
     saved, rev = read_state(path)
     if rev != expected_revision:
@@ -531,11 +566,16 @@ def validate(data):
 
     templates = definitions(data)
     if KEY in data:
-        a._object(data[KEY], {"version", "templates"}, "Каталог противников")
+        a._object(data[KEY], {"version", "templates"}, "Каталог противников", {"archetypes"})
+        from kalista_enemy_generation import validate_profile
+
+        for row in a._mapping(data[KEY].get("archetypes", {}), "Архетипы").values():
+            validate_profile(row)
         a._integer(data[KEY]["version"], "Версия каталога противников", 1, 1)
         for spec in a._mapping(templates, "Каталог противников").values():
             _definition(data, spec, templates)
-    ids = set()
+    ids = {row["id"] for actor in data["characters"].values() for group in ("equipment", "inventory")
+           for row in items._rows(actor, group) if items.INSTANCE in row}
     for enemy in data["enemies"] + data.get("defeated_enemies", []):
         if INSTANCE not in enemy:
             if GEAR in enemy or a.OWNER_STATE in enemy:
@@ -582,6 +622,10 @@ def validate(data):
                 if item["id"] in ids:
                     raise ValueError("Повторяется ID предмета противника")
                 ids.add(item["id"])
+                if "drop_rule" in item:
+                    from kalista_enemy_drops import validate_rule
+
+                    validate_rule(item["drop_rule"])
                 meta = item[items.INSTANCE]
                 a._reference(meta["template"], items._catalog(data)["templates"], "Шаблон предмета")
                 spec = meta["snapshot"]
@@ -598,3 +642,7 @@ def validate(data):
     for row in data.get("scenario", {}).get("enemies", {}).values():
         if "catalog_template" in row:
             a._reference(row["catalog_template"], templates, "Шаблон противника сценария")
+    for scene in data.get("scenario", {}).get("scenes", {}).values():
+        for placement in scene["opponents"]:
+            if "loot_table" in placement:
+                a._reference(placement["loot_table"], catalog(data)["tables"], "Таблица добычи столкновения")

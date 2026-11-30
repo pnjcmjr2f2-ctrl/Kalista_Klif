@@ -391,6 +391,172 @@ class RuntimeTests(TestCase):
             self.assertEqual(losses, [round(damage), round(damage)] if roll < .65 and not retaliation_dodge
                              and distance == "Ближняя" else [0, 0])
 
+    def test_enemy_generation_budget_locks_and_level(self):
+        from kalista_enemy_generation import generate
+        import kalista_enemy_templates as core
+        import kalista_items as items
+
+        self.put("guard", "active", "manual", [dict(id="guard", kind="shield", value=3)],
+                 metadata={"archetype": "guardian", "power_cost": 2, "tags": ["defense"]})
+        self.put("bolt", "active", "manual", [dict(id="bolt", kind="shield", value=2)],
+                 metadata={"archetype": "mage", "power_cost": 2, "tags": ["magic"]})
+        item = items.put_template(self.game, GM, item_template("Стража", "Кольцо 1", abilities=["guard"],
+                                 metadata={"power_cost": 4}))
+        no_metadata = items.put_template(self.game, GM, item_template("Недоступен", "Оружие 1"))
+        config = dict(level=500, difficulty="Элитный", budget=2, max_abilities=1, max_properties=2)
+        baseline = random.getstate()
+        guardian, cost = generate(self.game, GM, **config, archetype="guardian", seed=2)
+        mage, _ = generate(self.game, GM, **config, archetype="mage", seed=2)
+        self.assertEqual(random.getstate(), baseline)
+        self.assertEqual((guardian["abilities"], mage["abilities"], cost), (["guard"], ["bolt"], 2))
+        self.assertNotEqual(guardian["actions"][0]["reach"], mage["actions"][0]["reach"])
+        self.assertNotEqual(guardian["stats"]["armor"], mage["stats"]["armor"])
+        self.assertFalse({item, no_metadata}.intersection(guardian["equipment"]))
+        changed, _ = generate(self.game, GM, **config, archetype="guardian", seed=3, previous=guardian,
+                              locked=["stats.hp_max", "properties"], group="stats")
+        self.assertEqual(changed["stats"]["hp_max"], guardian["stats"]["hp_max"])
+        self.assertNotEqual(changed["stats"]["armor"], guardian["stats"]["armor"])
+        self.assertEqual(changed["abilities"], guardian["abilities"])
+        empty = [generate(self.game, GM, level=level, difficulty="Обычный", archetype="mage", budget=0,
+                          seed=3)[0] for level in (1, 500, 1650)]
+        self.assertTrue(all(not record["abilities"] for record in empty))
+        self.assertEqual([record["level"] for record in empty], [1, 500, 1650])
+        tokens = core.add_group(self.game, GM, [guardian, mage])
+        self.assertEqual(len(set(tokens)), 2)
+        self.assertNotEqual(self.actor(tokens[0])["actions"], self.actor(tokens[1])["actions"])
+        with self.assertRaises(ValueError):
+            generate(self.game, PLAYER, **config, seed=1)
+
+    def test_enemy_catalog_streamlit_constructor_and_battle(self):
+        from shutil import copyfile
+        from streamlit.testing.v1 import AppTest
+        from проверка_авторизации import access
+        import kalista_enemy_templates as core
+        import kalista_items as items
+
+        into = items.put_template(self.game, GM, item_template("Печать дозора", "Кольцо 1"))
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "kalista_save.json"
+            script = path.with_name("kalista_app.py")
+            copyfile(Path(__file__).with_name(script.name), script)
+            write_state(path, self.game, revision(""), e.migrate_save)
+            app = AppTest.from_file(str(script), default_timeout=25)
+            app.secrets["access"] = access()
+
+            def run():
+                app.run()
+                self.assertFalse(list(app.exception), list(app.exception))
+                self.assertFalse(list(app.error), [entry.value for entry in app.error])
+
+            def find(kind, label):
+                return next(row for row in getattr(app, kind) if row.label == label)
+
+            def click(label):
+                find("button", label).click()
+                run()
+
+            run()
+            app.selectbox(key="account_login").set_value("Ведущий")
+            app.text_input(key="account_password").set_value("gm-test")
+            click("Войти")
+            app.radio(key="page").set_value("Противники")
+            run()
+            find("selectbox", "Раздел противников").set_value("generation")
+            run()
+            click("Сгенерировать")
+            generated_name = find("text_input", "Название противника").value
+            self.assertTrue(generated_name)
+            run()
+            self.assertEqual(find("text_input", "Название противника").value, generated_name)
+            find("selectbox", "Раздел противников").set_value("manual")
+            run()
+            find("text_input", "Название противника").set_value("Собиратель")
+            find("multiselect", "Способности противника").set_value(["rage_strike"])
+            find("multiselect", "Ресурсы противника").set_value(["rage"])
+            find("multiselect", "Экипировка и расходники противника").set_value([into])
+            find("multiselect", "Переопределяемые характеристики").set_value(["initiative"])
+            find("number_input", "Количество фаз").set_value(1)
+            run()
+            find("number_input", "Инициатива").set_value(9999.)
+            click("Сохранить шаблон противника")
+            click("Добавить противника в бой")
+            app.radio(key="page").set_value("Бой")
+            run()
+            app.button(key="battle_start").click()
+            run()
+            app.radio(key="page").set_value("Противники")
+            run()
+            find("selectbox", "Раздел противников").set_value("battle")
+            run()
+            click("Активировать · Яростный удар")
+            click("Запустить фазу · phase-1")
+            saved, _ = load_current_state(path)
+            actor = saved["enemies"][-1]
+            self.assertEqual(actor[core.INSTANCE]["current"], "phase-1")
+            self.assertEqual(actor[a.OWNER_STATE]["abilities"]["rage_strike"]["charges_left"], 2)
+
+    def test_enemy_actual_equipment_loot(self):
+        import kalista_enemy_drops as drops
+        import kalista_enemy_templates as core
+        import kalista_item_loot as loot
+        import kalista_items as items
+
+        gear = [items.put_template(self.game, GM, item_template(name, slot, rarity=rarity,
+                                  bonuses={"Броня": 10}, abilities=["rage_strike"] if index == 0 else []))
+                for index, (name, slot, rarity) in enumerate((
+                    ("Реликвия", "Кольцо 1", "Легендарный"), ("Щит", "Оружие 2", "Обычный"),
+                    ("Знак", "Шлем", "Обычный"), ("Печать", "Серьга 1", "Необычный")))]
+        template = core.put_template(self.game, GM, dict(name="Носитель реликвий", level=20, equipment=gear))
+        token = core.add_enemy(self.game, GM, template)
+        rows = self.actor(token)[core.GEAR]["equipment"]
+        identifiers = [row["id"] for row in rows]
+        for row, rule in zip(rows, [dict(mode="always", improvement=2), dict(mode="never", improvement=0),
+                                    dict(mode="custom", percent=50, improvement=1), dict(mode="standard", improvement=2)]):
+            drops.configure(self.game, GM, token, row["id"], rule)
+        self.assertAlmostEqual(drops.chance(self.game, rows[3]), 35*.8**2)
+        config = deepcopy(drops.DEFAULT)
+        config["luck"] = 2
+        drops.put_settings(self.game, GM, config)
+        self.assertEqual([drops.chance(self.game, row) for row in rows[:3]], [100, 0, 50])
+        rng = random.Random(1)
+        with patch.object(rng, "random", side_effect=[.99, .01, .40, .90]) as rolls:
+            self.assertEqual(drops.roll(self.game, self.actor(token), "test", rng=rng),
+                             [identifiers[0], identifiers[2]])
+        self.assertEqual(rolls.call_count, 4)
+        rows[0][items.INSTANCE]["overrides"]["Броня"] = 17
+        rows[0][items.INSTANCE]["states"]["rage_strike"].update(charges_left=1, cooldown_left=4)
+        e.start_combat(self.game)
+        reinforcement, = core.summon(self.game, GM, token, {"template": template})
+        self.assertFalse(drops.roll(self.game, self.actor(reinforcement), "test", rng=rng))
+        for unit in (token, reinforcement):
+            r.gm_damage(self.game, unit, self.hp(unit), "Физический", final=True)
+        with patch("kalista_enemy_drops.Random") as source:
+            source.return_value.random.side_effect = [.99, .01, .40, .90]
+            e.end_combat(self.game)
+        source, = loot.catalog(self.game)["drafts"]
+        expected = deepcopy(drops.pending_items(self.game, loot.catalog(self.game)["drafts"][source])[identifiers[0]][items.INSTANCE])
+        draft = loot.catalog(self.game)["drafts"][source]
+        self.assertEqual(draft["equipment"]["ids"], [identifiers[0], identifiers[2]])
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "kalista_save.json"
+            rev = write_state(path, self.game, revision(""), e.migrate_save)
+            cold, _ = load_current_state(path)
+            self.assertEqual(loot.catalog(cold)["drafts"][source], draft)
+            with self.assertRaises(ValueError):
+                items.write_item_operation(path, PLAYER, rev, loot.resolve, source, recipient=HERO_ID)
+            with self.assertRaises(StaleState):
+                items.write_item_operation(path, GM, revision(""), loot.resolve, source, recipient=HERO_ID)
+            _, issued = items.write_item_operation(path, GM, rev, loot.resolve, source, recipient=HERO_ID,
+                                                   equipment=[identifiers[0]])
+            cold, _ = load_current_state(path)
+            received = items._find(e.participant(cold, "player"), identifiers[0], "equipment")
+            self.assertEqual(received[items.INSTANCE], expected)
+            self.assertEqual(received["improvement_level"], 2)
+            self.assertEqual(received["growth"]["owner"], "player")
+            self.assertNotIn(identifiers[0], [row["id"] for row in drops.source_enemy(cold, int(token.split(":")[1]))[core.GEAR]["equipment"]])
+            with self.assertRaises(ValueError):
+                items.write_item_operation(path, GM, issued, loot.resolve, source, recipient=HERO_ID)
+
     def test_template_enemies_have_independent_gear_and_abilities(self):
         import kalista_enemy_templates as enemies
         import kalista_items as items
@@ -515,12 +681,13 @@ class RuntimeTests(TestCase):
         catalog_id = enemies.put_template(campaign, GM, dict(name="Страж сцены", level=3))
         definition = scenarios.new_scenario(GM, "Пограничье")
         scenarios.put_enemy(definition, GM, "guard", dict(name="Страж", catalog_template=catalog_id))
-        scene = scenarios.create_scene(definition, GM, "Бой", opponents=[dict(template="guard")])
+        scene = scenarios.create_scene(definition, GM, "Бой", opponents=[dict(template="guard", level=7)])
         scenarios.set_initial_scene(definition, GM, scene)
         scenarios.install_scenario(campaign, GM, definition)
         scenarios.start_encounter(campaign, GM)
         guard, = campaign["enemies"]
         self.assertEqual(guard[enemies.INSTANCE]["template"], catalog_id)
+        self.assertEqual(guard["level"], 7)
 
     def test_kalista_catalog_equipment_and_cold_load(self):
         from shutil import copyfile

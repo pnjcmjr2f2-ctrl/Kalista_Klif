@@ -167,6 +167,16 @@ def _validate_definition(definition, *, ready=False):
                 raise ValueError("Шаблон противника не найден")
             if "position" in entry:
                 point(entry["position"])
+            if "level" in entry:
+                if "catalog_template" not in definition["enemies"][entry["template"]]:
+                    raise ValueError("Замена уровня доступна для шаблона каталога")
+                engine.xp_needed(entry["level"])
+            if "loot_table" in entry:
+                from kalista_abilities import _id
+
+                if "catalog_template" not in definition["enemies"][entry["template"]]:
+                    raise ValueError("Замена таблицы доступна для шаблона каталога")
+                _id(entry["loot_table"], "Таблица добычи столкновения")
         for position in scene.get("positions", {}).values():
             point(position)
         for reward in scene.get("rewards", []):
@@ -573,9 +583,13 @@ def _place_opponents(candidate, definition, scene):
 
             candidate["next_enemy_id"] = next_id
             candidate.setdefault("positions", {}).update(positions)
-            token = _spawn(candidate, record["catalog_template"], position=placement.get("position"))
+            token = _spawn(candidate, record["catalog_template"], level=placement.get("level"),
+                           position=placement.get("position"))
             identifier = int(token.split(":")[1])
-            candidate["enemies"][-1]["scenario_scene_id"] = scene["id"]
+            unit = candidate["enemies"][-1]
+            unit["scenario_scene_id"] = scene["id"]
+            if "loot_table" in placement:
+                unit["enemy_template_state"]["reward"]["loot_table"] = placement["loot_table"]
             enemy_ids.append(identifier)
             if "item_loot" in candidate:
                 from kalista_item_loot import bind_spawn

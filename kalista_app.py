@@ -1246,6 +1246,7 @@ def render_battle(data):
         if not active_token:
             active_token = remembered_select("Кто действует", tokens, "battle_manual_actor", default="player",
                                              format_func=lambda value: participant_label(data, value))
+        render_extended_enemy(data, active_token)
         token=render_battle_workstation(data,active_token,f'turn_target_{active_token}')
         render_recent_results(data)
         render_turn_context(data)
@@ -1257,6 +1258,7 @@ def render_battle(data):
     default = active_token or "player"
     token = remembered_select("Выбранный участник", tokens, "battle_target", default=default,
                               format_func=lambda value: participant_label(data, value))
+    render_extended_enemy(data, token)
     target = participant(data, token)
     hp_key, maximum_key = hp_fields(target)
     shield = sum(effect["value"] for effect in target.get("effects", []) if effect["kind"] == "shield")
@@ -2277,7 +2279,7 @@ with st.sidebar:
         st.session_state.clear();st.rerun()
     # Действия игрока применяются напрямую; очередь согласования больше не используется.
     st.toggle('Режим редактирования',key='_edit_mode',help='Показывает настройки персонажей, сцен и правил.')
-    page=st.radio("Меню",["Обзор","Бой","Отряд","Экипировка","Характеристики","Инвентарь","Заклинания","Квесты","Ведущий","Кубики","Биография","Сценарий","Способности","Предметы","Управление кампаниями"],label_visibility="collapsed", key="page")
+    page=st.radio("Меню",["Обзор","Бой","Отряд","Экипировка","Характеристики","Инвентарь","Заклинания","Квесты","Ведущий","Кубики","Биография","Сценарий","Способности","Предметы","Противники","Управление кампаниями"],label_visibility="collapsed", key="page")
     st.divider()
     if editing() and page != "Управление кампаниями":
         if st.button("💾 Сохранить",use_container_width=True):
@@ -2319,6 +2321,31 @@ def commit_catalog_change(writer, revision, *args, **kwargs):
     st.session_state["data"] = latest
     st.session_state["_committed_data"] = deepcopy(latest)
     return result
+
+
+def commit_enemy(revision, operation, *args, **kwargs):
+    from kalista_enemy_templates import write_operation
+
+    result, _ = commit_catalog_change(write_operation, revision, operation, *args, **kwargs)
+    return result
+
+
+def render_extended_enemy(data, token):
+    if "enemy_template_state" in participant(data, token):
+        from kalista_enemy_catalog_ui import render_actor
+
+        with st.expander("Расширенные свойства противника"):
+            campaign = st.session_state["_active_campaign"].campaign_id
+            render_actor(data, token, session_identity(st.session_state), f"abilityedit:combat-enemy:{campaign}:",
+                         st.session_state["_save_revision"], commit_enemy)
+
+
+if page == "Противники":
+    from kalista_enemy_catalog_ui import render as render_enemy_catalog
+
+    render_enemy_catalog(data, session_identity(st.session_state), st.session_state["_active_campaign"].campaign_id,
+                         st.session_state["_save_revision"], commit_enemy)
+    st.stop()
 
 
 if page == "Предметы":

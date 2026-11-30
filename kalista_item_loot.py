@@ -61,11 +61,12 @@ def validate(data):
     for key in ("enemies", "scenes"):
         for table in a._mapping(component[key], "Привязки таблиц").values():
             a._reference(table, tables, "Таблица добычи")
+    pending_gear = set()
     for draft in a._mapping(component["drafts"], "Черновики добычи").values():
-        a._object(draft, {"table", "status", "rows"}, "Черновик добычи", {"currency"})
+        a._object(draft, {"table", "status", "rows"}, "Черновик добычи", {"currency", "equipment"})
         if draft["table"] is not None:
             a._reference(draft["table"], tables, "Таблица добычи")
-        elif not draft.get("currency"):
+        elif not draft.get("currency") and not draft.get("equipment"):
             raise ValueError("В черновике добычи нет таблицы или валюты")
         if "currency" in draft:
             from kalista_enemy_templates import _currency
@@ -73,6 +74,25 @@ def validate(data):
             _currency(draft["currency"])
         a._choice(draft["status"], {"pending", "issued", "discarded"}, "Состояние добычи")
         _result(data, draft["rows"])
+        if "equipment" in draft:
+            from kalista_enemy_drops import pending_items
+
+            gear = draft["equipment"]
+            a._object(gear, {"enemy", "ids", "transferred"}, "Выпавшая экипировка")
+            a._integer(gear["enemy"], "ID павшего противника", 1)
+            a._sequence(gear["ids"], "ID экипировки", nonempty=True)
+            for ident in gear["ids"]:
+                a._id(ident, "ID добычи")
+            items._refs(gear["transferred"], gear["ids"], "Переданные экземпляры")
+            if len(gear["ids"]) != len(set(gear["ids"])):
+                raise ValueError("Повторяется ID выпавшего предмета")
+            if draft["status"] == "pending":
+                if gear["transferred"] or set(pending_items(data, draft)) != set(gear["ids"]):
+                    raise ValueError("Утрачен экземпляр ожидающей добычи")
+                if pending_gear.intersection(gear["ids"]):
+                    raise ValueError("Один экземпляр указан в нескольких черновиках добычи")
+                pending_gear.update(gear["ids"])
+
 
 
 def put_table(data, identity, record, *, table_id=None):
@@ -122,7 +142,7 @@ def reward_targets(data, kind):
     raise ValueError("Неизвестный вид награды")
 
 
-def _queue(data, table, source, *, currency=None):
+def _queue(data, table, source, *, currency=None, equipment=None):
     if source in catalog(data)["drafts"]:
         return source
     row = catalog(data)["tables"][table] if table is not None else {"entries": [], "rolls": 0, "empty_weight": 0}
@@ -135,6 +155,8 @@ def _queue(data, table, source, *, currency=None):
         if entry is not None:
             totals[entry["item"]] += randint(entry["minimum"], entry["maximum"])
     draft = dict(table=table, status="pending", rows=dict(totals))
+    if equipment:
+        draft["equipment"] = equipment
     if currency:
         draft["currency"] = deepcopy(currency)
     _edit(data)["drafts"][source] = draft
@@ -153,7 +175,7 @@ def queue_reward(data, kind, target, source):
         _queue(data, table, source)
 
 
-def resolve(data, identity, source, *, recipient=None, rows=None, currency=None):
+def resolve(data, identity, source, *, recipient=None, rows=None, currency=None, equipment=None):
     a._gm(identity)
     draft = catalog(data)["drafts"].get(source)
     if not draft or draft["status"] != "pending":
@@ -166,6 +188,19 @@ def resolve(data, identity, source, *, recipient=None, rows=None, currency=None)
     candidate = deepcopy(data)
     items.grant_items(candidate, identity, [recipient], rows)
     record = catalog(candidate)["drafts"][source]
+    if "equipment" in record or equipment:
+        from kalista_enemy_drops import transfer
+
+        selected = record["equipment"]["ids"] if equipment is None else equipment
+        if isinstance(selected, dict):
+            assignments = {}
+            for ident, owner in selected.items():
+                a._id(owner, "Получатель экземпляра")
+                assignments.setdefault(owner, []).append(ident)
+            for owner, identifiers in assignments.items():
+                transfer(candidate, record, identifiers, owner)
+        else:
+            transfer(candidate, record, selected, recipient)
     record.update(status="issued", rows=deepcopy(rows))
     if "currency" in draft or currency is not None:
         from kalista_enemy_templates import _currency

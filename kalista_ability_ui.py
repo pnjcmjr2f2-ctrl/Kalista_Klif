@@ -45,7 +45,7 @@ EVENT_VALUES = {
     "attack_type": {"melee": "Ближняя", "ranged": "Дальняя", "spell": "Заклинание"},
     "damage_type": dict(zip(DAMAGE_TYPES, DAMAGE_TYPES)), "element": dict(zip(ELEMENTS, ELEMENTS)),
     "origin": {"manual": "Вручную", "attack": "Атака", "spell": "Заклинание", "item": "Предмет",
-               "status": "Статус", "ability": "Способность", "counterattack": "Контратака", "system": "Система"},
+               "status": "Статус", "ability": "Способность", "counterattack": "Контратака", "system": "Система", "phase": "Фаза"},
 }
 COMPARISONS = {"eq": "=", "ne": "≠", "lt": "<", "le": "≤", "gt": ">", "ge": "≥"}
 GROUPS = {"all": "Все условия (И)", "any": "Любое условие (ИЛИ)"}
@@ -121,6 +121,27 @@ def _many(label, choices, key, values=()):
 
 def _count(label, key, value, minimum=0, maximum=1000):
     return _input(st.number_input, label, min_value=minimum, max_value=max(maximum, value), value=value, key=key)
+
+
+def _generation_metadata(prefix, old):
+    with st.expander("Подбор противников"):
+        if not _input(st.checkbox, "Задать метаданные подбора", value=bool(old), key=prefix+"enabled"):
+            return None
+        result = {}
+        result["archetype"] = _input(st.text_input, "Ограничение по архетипу",
+                                    value=old.get("archetype", ""), key=prefix+"archetype")
+        result["min_level"] = _count("Уровень подбора от", prefix+"min", old.get("min_level", 1), 1, a.MAX_LEVEL)
+        result["max_level"] = _count("Уровень подбора до", prefix+"max", old.get("max_level", a.MAX_LEVEL), 1, a.MAX_LEVEL)
+        result["difficulties"] = _many("Категории подбора", {key: key for key in ("Обычный", "Элитный", "Босс")},
+                                      prefix+"difficulty", old.get("difficulties", []))
+        if _input(st.checkbox, "Включить в случайный подбор", value="power_cost" in old, key=prefix+"random"):
+            result["power_cost"] = _input(st.number_input, "Стоимость силы", min_value=0.,
+                                          value=float(old.get("power_cost", 0)), key=prefix+"cost")
+        for field, label in (("tags", "Тематические теги"), ("requires", "Необходимые теги или ID"),
+                             ("excludes", "Несовместимые теги или ID")):
+            text = _input(st.text_input, label, value=", ".join(old.get(field, [])), key=prefix+field)
+            result[field] = [value.strip() for value in text.split(",") if value.strip()]
+        return result
 
 
 def _scaling(key, old=None):
@@ -420,8 +441,9 @@ def _definition_editor(data, identity, catalog, root, revision, write):
     record = dict(name=name, description=description, activation=activation, trigger=trigger, targets=targets,
                   conditions=conditions, enabled=enabled, effects=effects, chance=chance/100, costs=costs,
                   cooldown=cooldown, charges=charges, limits=limits)
-    if "metadata" in old:
-        record["metadata"] = old["metadata"]
+    metadata = _generation_metadata(prefix+"generation:", old.get("metadata", {}))
+    if metadata:
+        record["metadata"] = metadata
     if role:
         record["trigger_actor"] = role
     if manual and not _input(st.checkbox, "Расходовать действие хода", value=old.get("counts_action", True), key=prefix+"consume-action"):

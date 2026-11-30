@@ -67,11 +67,16 @@ def settle_rewards(data):
     if "item_loot" in data or "enemy_templates" in data:
         from kalista_item_loot import _queue, catalog
 
+        from kalista_enemy_drops import roll
+
         bindings = catalog(data)["enemies"]
         for enemy in fallen:
             reward = enemy.get("enemy_template_state", {}).get("reward", {})
             table = reward.get("loot_table") or bindings.get(str(enemy["id"]))
-            if table is not None or reward.get("currency"):
-                _queue(data, table, f'{state["id"]}:{enemy["id"]}', currency=reward.get("currency"))
+            ids = roll(data, enemy, state["id"])
+            gear = dict(enemy=enemy["id"], ids=ids, transferred=[]) if ids else None
+            if table is not None or reward.get("currency") or gear:
+                _queue(data, table, f'{state["id"]}:{enemy["id"]}', currency=reward.get("currency"),
+                       equipment=gear)
     state['settled']=True;data['last_battle_reward']=summary
     return summary
