@@ -65,8 +65,12 @@ from kalista_player_ui import (
     SECTIONS as PLAYER_SECTIONS,
 )
 
+import os
+from kalista_paths import data_directory
+
 PROJECT_DIR = Path(__file__).resolve().parent
-CAMPAIGNS = CampaignSelection(PROJECT_DIR / "kalista_save.json", PROJECT_DIR / "campaigns")
+DATA_DIR = data_directory(PROJECT_DIR)
+CAMPAIGNS = CampaignSelection(DATA_DIR / "kalista_save.json", DATA_DIR / "campaigns")
 PORTRAIT_FILE = Path(__file__).parent / "assets" / "kalista-portrait.png"
 
 APP_TITLE = "Chronicle RPG Atlas"
@@ -1696,7 +1700,12 @@ def render_action_editor(data,token):
 
 
 def access_config():
-    # Credentials stay on the host and are never part of an exported game save.
+    # A desktop installation uses only its local configuration.
+    if os.environ.get("ATLAS_DATA_DIR"):
+        import tomllib
+
+        with (DATA_DIR / ".streamlit" / "secrets.toml").open("rb") as source:
+            return dict(tomllib.load(source).get("access", {}))
     try: return dict(st.secrets.get('access', {}))
     except Exception: return {}
 
@@ -2447,7 +2456,7 @@ if page == "Библиотека":
         st.session_state["data"] = latest
         st.session_state["_committed_data"] = deepcopy(latest)
 
-    render_library(PROJECT_DIR / "component_library" / "library.json", data, session_identity(st.session_state),
+    render_library(DATA_DIR / "component_library" / "library.json", data, session_identity(st.session_state),
                    CAMPAIGNS, st.session_state["_active_campaign"], has_pending_changes, reload_library_target)
     st.stop()
 

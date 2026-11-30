@@ -5,7 +5,13 @@ import os
 import tempfile
 from contextlib import contextmanager
 from pathlib import Path
-import fcntl
+import errno
+import time
+
+if os.name == "nt":
+    import msvcrt
+else:
+    import fcntl
 from datetime import datetime, timezone
 from uuid import uuid4
 
@@ -15,13 +21,48 @@ class StaleState(ValueError):
 def revision(text):
     return hashlib.sha256(text.encode('utf-8')).hexdigest()
 
+class LockBusy(TimeoutError):
+    """The lock is held by another process or handle."""
+
+
 @contextmanager
-def locked(path):
+def locked(path, *, timeout=None):
+    """Lock a stable companion file. Never unlink it while readers can queue."""
     path = Path(path)
-    with path.with_suffix(path.suffix + '.lock').open('a') as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX)
-        try: yield
-        finally: fcntl.flock(handle, fcntl.LOCK_UN)
+    deadline = None if timeout is None else time.monotonic() + timeout
+    with path.with_suffix(path.suffix + '.lock').open('a+b') as handle:
+        # Windows permits locking byte 0 even when it lies beyond EOF.
+        if os.name == "nt":
+            while True:
+                try:
+                    handle.seek(0)
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError as exc:
+                    if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                        raise
+                    if deadline is not None and time.monotonic() >= deadline:
+                        raise LockBusy("Файл занят другим экземпляром") from exc
+                    time.sleep(.05)
+            try:
+                yield
+            finally:
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        elif deadline is None:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            yield
+        else:
+            while True:
+                try:
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError as exc:
+                    if time.monotonic() >= deadline:
+                        raise LockBusy("Файл занят другим экземпляром") from exc
+                    time.sleep(.05)
+            yield
+
 
 def _save_text(path):
     return Path(path).read_bytes().decode("utf-8")

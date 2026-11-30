@@ -7,7 +7,7 @@ import kalista_engine as engine
 from kalista_auth import Identity
 from kalista_characters import character_bindings
 from kalista_map import ensure_positions, point
-from kalista_map_background import assign_map, calibration, catalog, ensure_backgrounds
+from kalista_map_background import assign_map, calibration, catalog, ensure_backgrounds, map_records
 from kalista_quests import STATUSES
 from kalista_rarity import validate_rarity
 
@@ -145,7 +145,7 @@ def _validate_definition(definition, *, ready=False):
             raise ValueError("Неверный статус квеста")
     for enemy in definition["enemies"].values():
         _validate_enemy(enemy)
-    assets = {asset["id"]: asset for asset in catalog()} if definition["maps"] else {}
+    assets = map_records() if definition["maps"] else {}
     for map_key, record in definition["maps"].items():
         if map_key not in assets:
             raise ValueError("Карта отсутствует в библиотеке")

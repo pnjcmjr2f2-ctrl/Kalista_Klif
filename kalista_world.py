@@ -71,9 +71,9 @@ def _scenario(data):
 
 
 def _card_maps(data):
-    from kalista_map_background import catalog
+    from kalista_map_background import map_records
 
-    return {row["id"]: row["name"] for row in catalog()} | {key: row["name"] for key, row in model(data)["maps"].items()}
+    return {key: row["name"] for key, row in map_records().items()} | {key: row["name"] for key, row in model(data)["maps"].items()}
 
 
 def _location(data, row):
@@ -245,6 +245,10 @@ def visible_objects(data, card, public=False, character=None):
 
 
 def map_open(data, card):
+    from kalista_map_background import map_records
+
+    if card and map_records().get(card, {}).get("unavailable") and "image" not in model(data)["maps"].get(card, {}):
+        return False
     return not card or model(data)["maps"].get(card, {}).get("public", True)
 
 
@@ -758,9 +762,9 @@ def validate(data):
             if image.size != (row.get("width"), row.get("height")) or key not in data["battle_maps"]["calibrations"]:
                 raise ValueError("Размеры или масштаб карты не совпадают")
         else:
-            from kalista_map_background import catalog
+            from kalista_map_background import map_records
 
-            a._reference(key, {item["id"] for item in catalog()}, "Карта библиотеки")
+            a._reference(key, map_records(), "Карта библиотеки")
     for key, rows in a._mapping(state["objects"], "Объекты мира").items():
         a._reference(key, _card_maps(data), "Карта объектов")
         walls = data["battle_maps"].get("obstacles", {}).get("map:"+key, [])

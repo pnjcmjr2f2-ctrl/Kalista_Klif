@@ -6,8 +6,16 @@ from kalista_map import point
 ROOT=Path(__file__).parent/'components'/'tactical_map'/'maps'
 
 def catalog():
-    try:return json.loads((ROOT/'catalog.json').read_text())
+    try:return json.loads((ROOT/'catalog.json').read_text(encoding='utf-8'))
     except FileNotFoundError:return []
+
+def map_records():
+    """Include dimensions for legacy maps whose images are absent from this release."""
+    try:
+        archived = json.loads((ROOT / "legacy_dimensions.json").read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        archived = []
+    return {row["id"]: row for row in [*archived, *catalog()]}
 
 def scene_key(data):return data.get('active_scene_id') or '_table'
 def map_id(data):return data.get('battle_maps',{}).get('assignments',{}).get(scene_key(data),'')

@@ -150,8 +150,11 @@ def _registry(root):
         yield root
 
 
-def create_campaign(root: Path, initial_state: dict) -> str:
-    """Initialize a save for programmatic callers without display metadata."""
+def create_campaign(root: Path, initial_state: dict, *, name=None, description="") -> str:
+    """Import a detached save under a fresh ID, with optional display metadata."""
+    if name is not None:
+        name = _campaign_text(name, NAME_LIMIT, required=True)
+        description = _campaign_text(description, DESCRIPTION_LIMIT)
     state = migrate_save(initial_state)
     with _registry(root) as root:
         while True:
