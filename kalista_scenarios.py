@@ -336,13 +336,13 @@ def validate_scenario(data):
     if {row["id"] for row in data["scenes"] if row["status"] == "Завершена"} != (
             set(progress["completed"]) - {active}):
         raise ValueError("Статусы сцен сценария расходятся")
-    if any(npc.get("character_id") and npc["character_id"] not in data["characters"]
-           for npc in definition["npcs"].values()):
-        raise ValueError("Лист связанного NPC не найден в кампании")
+    for npc in definition["npcs"].values():
+        if npc.get("character_id") and npc["character_id"] not in data["characters"]:
+            raise ValueError(f"NPC «{npc['name']}» ссылается на лист, которого нет в кампании")
     tokens = character_bindings(data)
     for scene in scenes.values():
         if scene.get("positions", {}).keys() - tokens.keys():
-            raise ValueError("Неизвестный персонаж в расстановке сцены")
+            raise ValueError(f"В расстановке сцены «{scene['name']}» есть персонаж из другого состава")
     encounter = progress["encounter"]
     if bool(encounter) != data["combat_active"]:
         raise ValueError("Столкновение и состояние боя расходятся")

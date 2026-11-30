@@ -887,10 +887,11 @@ def render_focus_cards(data,source_token,target_token,player_mode=False):
         target=participant(data,token);hp,maximum=hp_fields(target)
         shield=sum(x['value'] for x in target.get('effects',[]) if x['kind']=='shield')
         profile=(target.get('sheet_profile') or {}) if not player_mode or token == source_token else {}
-        level=target.get('level',profile.get('level'))
-        identity=' · '.join(str(x) for x in (target.get('race',profile.get('race','')),target.get('class',profile.get('class','')),'Ур. '+str(level) if level else '') if x)
+        hidden = player_mode and token != source_token
+        level=None if hidden else target.get('level',profile.get('level'))
+        identity='' if hidden else ' · '.join(str(x) for x in (target.get('race',profile.get('race','')),target.get('class',profile.get('class','')),'Ур. '+str(level) if level else '') if x)
         ratio=max(0,min(100,100*target[hp]/max(1,target[maximum])))
-        resource=f" · MP {target['mana_current']}/{target['mana_max']}" if 'mana_current' in target else ''
+        resource=f" · MP {target['mana_current']}/{target['mana_max']}" if not hidden and 'mana_current' in target else ''
         effects=len(target.get('effects',[]))
         statuses=[effect_label(x) for x in target.get('effects',[])][:2]
         if target.get('eye_damage_boost'):statuses.insert(0,'Десница ×2 · до конца этого хода')
@@ -917,9 +918,11 @@ def render_combatant_card(data, token, title, active=False, *, public=False):
     if target.get("is_elite"): identity.append("Элитный")
     if not public and target.get("description"): identity.append(target["description"][:160])
     ratio = min(100, max(0, 100 * target[hp_key] / max(1, target[maximum_key])))
-    details = [f"Броня {effective_defense(target, 'Физический')}", f"Щит {shield}"]
-    if "mana_current" in target: details.append(f"MP {target['mana_current']}/{target['mana_max']}")
-    elif active: details.append(f"Атака {target.get('attack_damage', 0)} · {target.get('attack_type', 'Физический')}")
+    details = [f"Щит {shield}"]
+    if not public:
+        details.insert(0, f"Броня {effective_defense(target, 'Физический')}")
+        if "mana_current" in target: details.append(f"MP {target['mana_current']}/{target['mana_max']}")
+        elif active: details.append(f"Атака {target.get('attack_damage', 0)} · {target.get('attack_type', 'Физический')}")
     if active and target.get("heal_amount", 0): details.append(f"Лечение {target['heal_amount']}")
     if active: details.append(f"Уклонение {evasion_chance(target)*100:.1f}%")
     if target.get("eye_damage_boost"):details.append("Десница Ока: урон ×2")
@@ -1557,6 +1560,8 @@ def render_action_panel(data, source_token, victim_token, player_mode=False, sel
         target=participant(data,token)
         if action['kind']=='damage':
             st.caption('Дистанция: '+(f'{separation(data,source_token,token):.1f} м · ' if data.get('distance_mode')=='meters' else '')+distance_between(data,source_token,token))
+            if player_mode and token != source_token:
+                continue
             try:result=preview_action(data,source_token,action,token,critical,manual_amount,area_center=area_center)
             except ValueError as exc:st.warning(str(exc));continue
             if result.get('miss'):st.warning(f"Шанс промаха из-за дистанции и эффектов: {result['miss']*100:g}% за попадание.")

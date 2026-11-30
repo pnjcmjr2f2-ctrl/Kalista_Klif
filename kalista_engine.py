@@ -1811,9 +1811,12 @@ def visible_battle_participants(data):
 
 
 def default_opponent(data, source_token):
-    tokens = [token for token, target in participants(data) if token != source_token and target[hp_fields(target)[0]] > 0]
-    if combat_side(data, source_token) == 'Враг': return 'player' if 'player' in tokens else tokens[0] if tokens else source_token
-    return next((token for token in tokens if combat_side(data, token) == 'Враг'), tokens[0] if tokens else source_token)
+    excluded = set(data.get("turn_excluded", ())) if data["combat_active"] else set()
+    tokens = [token for token, target in participants(data)
+              if token != source_token and token not in excluded and target[hp_fields(target)[0]] > 0]
+    enemy = combat_side(data, source_token) == "Враг"
+    return next((token for token in tokens if (combat_side(data, token) == "Враг") != enemy),
+                tokens[0] if tokens else source_token)
 
 
 def action_template(name, kind='damage', amount=0, hits=1, **changes):
