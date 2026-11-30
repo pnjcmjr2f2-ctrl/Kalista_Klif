@@ -58,7 +58,7 @@ def settle_rewards(data):
             recalc_kalista(target)
             initialize(data)
         else:
-            recalc_player(target, owner=equipment_owner(data, token))
+            recalc_player(target, owner=equipment_owner(data, token), data=data)
         summary['heroes'].append(dict(token=token,name=member['name'],xp=amount,level_before=before,level_after=character['level'],free_points=gained*4,details=details))
     roll_battle_loot(data,state,fallen)
     state['settled']=True;data['last_battle_reward']=summary

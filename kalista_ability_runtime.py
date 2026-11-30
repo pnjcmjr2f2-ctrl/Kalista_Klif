@@ -25,13 +25,43 @@ def in_operation():
     return _chain.get() is not None
 
 
+def _sources(data, actor, *, inactive=False):
+    personal = actor.get(OWNER_STATE, {}).get("abilities", {})
+    yield from ((None, ident, state) for ident, state in personal.items())
+    if "custom_items" in data:
+        from kalista_items import ability_sources
+
+        seen = set(personal)
+        for source, ident, state in ability_sources(data, actor, inactive=inactive):
+            if inactive or ident not in seen:
+                seen.add(ident)
+                yield source, ident, state
+
+
+def _balance(data, actor, key):
+    balance = actor.get(OWNER_STATE, {}).get("resources", {}).get(key)
+    if balance is not None and key in actor.get("equipment_resources", ()):
+        from kalista_items import resource_available
+
+        if not resource_available(data, actor, key):
+            return None
+    return balance
+
+
 def enabled(data):
     component = data.get(COMPONENT)
     if not component:
         return False
-    return any(actor.get(TIMED) or actor.get(OWNER_STATE, {}).get("abilities")
-               or actor.get(OWNER_STATE, {}).get("resources")
-               for _, actor in _timed_actors(data))
+    actors = [actor for _, actor in _timed_actors(data)]
+    if any(actor.get(TIMED) or actor.get(OWNER_STATE, {}).get("abilities")
+           or actor.get(OWNER_STATE, {}).get("resources") for actor in actors):
+        return True
+    if "custom_items" in data:
+        from kalista_items import consumable_sources
+
+        return any(next(_sources(data, actor), None) or next(consumable_sources(actor), None)
+                   for actor in actors)
+    return False
 
 
 def atomic(function):
@@ -102,27 +132,29 @@ def _condition(data, node, owner, event):
         actor = _participant(data, token)
         if actor is None:
             return False
-        state = actor.get(OWNER_STATE, {})
         if field in {"hp", "hp_max", "hp_percent"}:
             current, maximum = (actor[key] for key in e.hp_fields(actor))
             value = {"hp": current, "hp_max": maximum, "hp_percent": 100 * current / maximum}[field]
         elif field == "level":
             value = _profile(actor).get("level")
         elif field == "resource":
-            value = state.get("resources", {}).get(node["ref"], {}).get("current", 0)
+            value = (_balance(data, actor, node["ref"]) or {}).get("current", 0)
         elif field == "has_status":
             value = any(item["kind"] == node["ref"] for item in actor.get("effects", ()))
         elif field == "has_ability":
-            value = node["ref"] in state.get("abilities", {})
+            value = any(ident == node["ref"] for _, ident, _ in _sources(data, actor))
         else:
-            value = state.get("abilities", {}).get(node["ref"], {}).get("uses", {}).get(node["scope"], 0)
+            entry = event.get("_assigned_entry")
+            if token == owner and event.get("_assigned_ability") == node["ref"] and entry is not None:
+                value = entry["uses"][node["scope"]]
+            else:
+                value = next((entry["uses"][node["scope"]] for _, ident, entry in _sources(data, actor)
+                              if ident == node["ref"]), 0)
     return value is not None and COMPARISONS[node["op"]](value, node["value"])
 
 
-def _eligible(data, owner, ability_id, definition, event):
+def _eligible(data, owner, definition, event, assigned):
     actor = e.participant(data, owner)
-    state = actor.get(OWNER_STATE, {})
-    assigned = state.get("abilities", {}).get(ability_id)
     can_act = _alive(actor) or (event.get("trigger") == "death" and event.get("target") == owner)
     return (assigned is not None and can_act
             and (definition["activation"] == "passive" or not any(
@@ -130,7 +162,7 @@ def _eligible(data, owner, ability_id, definition, event):
             and assigned["enabled"] and definition["enabled"]
             and not assigned["cooldown_left"] and (not definition["charges"] or assigned["charges_left"])
             and all(assigned["uses"][scope] < maximum for scope, maximum in definition["limits"].items())
-            and all(state["resources"].get(key, {}).get("current", 0) >= cost
+            and all((_balance(data, actor, key) or {}).get("current", 0) >= cost
                     for key, cost in definition["costs"].items())
             and _condition(data, definition["conditions"], owner, event))
 
@@ -156,9 +188,9 @@ def _amount(actor, assigned, effect):
                          override=assigned["overrides"].get(effect["id"]))
 
 
-def _resource(data, token, key, delta, *, clamp=False, origin="ability"):
+def _resource(data, token, key, delta, *, clamp=False, origin="ability", dormant=False):
     actor = e.participant(data, token)
-    record = actor.get(OWNER_STATE, {}).get("resources", {}).get(key)
+    record = actor.get(OWNER_STATE, {}).get("resources", {}).get(key) if dormant else _balance(data, actor, key)
     if record is None:
         raise ValueError(f"Ресурс {key} не назначен цели")
     maximum = effective_resource_maximum(data[COMPONENT]["resources"][key], record, _profile(actor).get("level", 1), actor, key)
@@ -178,12 +210,12 @@ def resource_change(data, token, key, before, after, *, origin="system"):
              source=token, resource_id=key, amount=abs(after-before), origin=origin)
 
 
-def _timed(data, token, owner, ability_id, effect, value, native=None):
+def _timed(data, token, owner, ability_id, effect, value, native=None, *, source=None):
     duration = effect.get("duration", {"unit": "permanent"})
     stack = effect.get("stacking", {"mode": "refresh", "limit": 1})
     rows = e.participant(data, token).setdefault(TIMED, [])
-    matches = [row for row in rows if (row["owner"], row["ability"], row["effect"]) ==
-               (owner, ability_id, effect["id"])]
+    matches = [row for row in rows if (row["owner"], row["ability"], row["effect"], row.get("item_source")) ==
+               (owner, ability_id, effect["id"], source)]
     if len(matches) >= stack["limit"]:
         if stack["mode"] == "stack":
             return False
@@ -194,6 +226,8 @@ def _timed(data, token, owner, ability_id, effect, value, native=None):
     for key in ("stat", "element", "conditions", "resource"):
         if key in effect:
             row[key] = deepcopy(effect[key])
+    if source is not None:
+        row["item_source"] = source
     if native is not None:
         row["native"] = native
     rows.append(row)
@@ -224,7 +258,7 @@ def _clamp_capacity(data, token, key):
     maximum = effective_resource_maximum(data[COMPONENT]["resources"][key], balance,
                                          _profile(actor).get("level", 1), actor, key)
     if balance["current"] > maximum:
-        _resource(data, token, key, maximum - balance["current"])
+        _resource(data, token, key, maximum - balance["current"], dormant=True)
 
 
 def _weapon_target(data, owner, token):
@@ -237,9 +271,8 @@ def _weapon_target(data, owner, token):
     return not blocking_wall(data, data["positions"][owner], data["positions"][token])
 
 
-def _effects(data, owner, ident, definition, event, *, manual):
+def _effects(data, owner, definition, event, assigned, *, manual):
     actor = e.participant(data, owner)
-    assigned = actor[OWNER_STATE]["abilities"][ident]
     prepared = []
     for effect in definition["effects"]:
         targets = _targets(data, [effect["target"]] if "target" in effect else definition["targets"], owner, event)
@@ -256,20 +289,20 @@ def _effects(data, owner, ident, definition, event, *, manual):
     return prepared
 
 
-def _run(data, owner, ident, definition, event, *, manual=False):
+def _run(data, owner, ident, definition, event, assigned, *, manual=False, source=None):
     chain = _chain.get()
     key = (owner, ident)
-    if key in chain["used"] or not _eligible(data, owner, ident, definition, event):
+    event = dict(event, _assigned_ability=ident, _assigned_entry=assigned)
+    if key in chain["used"] or not _eligible(data, owner, definition, event, assigned):
         if manual:
             raise ValueError("Способность сейчас недоступна")
         return False
-    prepared = _effects(data, owner, ident, definition, event, manual=manual)
+    prepared = _effects(data, owner, definition, event, assigned, manual=manual)
     if not prepared:
         return False
     if definition["chance"] == 0 or (definition["chance"] < 1 and random.random() >= definition["chance"]):
         return False
     chain["used"].add(key)
-    assigned = e.participant(data, owner)[OWNER_STATE]["abilities"][ident]
     assigned["cooldown_left"] = definition["cooldown"]
     if definition["charges"]:
         assigned["charges_left"] -= 1
@@ -284,7 +317,7 @@ def _run(data, owner, ident, definition, event, *, manual=False):
                        elements=list(dict.fromkeys(spells)))
     if spells:
         emit(data, "spell_cast", **spell_event)
-    outcomes = [_apply(data, owner, ident, definition, effect, target, value)
+    outcomes = [_apply(data, owner, ident, definition, effect, target, value, source=source)
                 for effect, targets, value in prepared for target in targets]
     if spells:
         emit(data, "action_resolved", **spell_event)
@@ -293,7 +326,7 @@ def _run(data, owner, ident, definition, event, *, manual=False):
     return True
 
 
-def _apply(data, owner, ident, definition, effect, token, value):
+def _apply(data, owner, ident, definition, effect, token, value, *, source=None):
     target = e.participant(data, token)
     kind = effect["kind"]
     if kind in {"damage", "counterattack"}:
@@ -304,7 +337,7 @@ def _apply(data, owner, ident, definition, effect, token, value):
         spell = effect.get("attack_type") == "spell"
         event = attack_context(data, owner, token, effect["damage_type"],
                                "melee" if kind == "counterattack" else effect.get("attack_type"),
-                               origin="counterattack" if kind == "counterattack" else "spell" if spell else "ability",
+                               origin="counterattack" if kind == "counterattack" else "spell" if spell else "item" if source else "ability",
                                ability_id=ident)
         existing = before_attack(data, event) if kind == "counterattack" or spell else None
         if spell:
@@ -336,7 +369,7 @@ def _apply(data, owner, ident, definition, effect, token, value):
         return f"{target['name']}: {effect['resource']} {round(value):+d}"
     if kind in MODIFIERS or kind == "resource_max":
         _supported_modifier(effect)
-        applied = _timed(data, token, owner, ident, effect, value)
+        applied = _timed(data, token, owner, ident, effect, value, source=source)
         return f"{target['name']}: {effect['id']}" if applied else f"{target['name']}: предел стаков"
     if kind == "remove_status":
         effects = target.get("effects", [])
@@ -355,7 +388,7 @@ def _apply(data, owner, ident, definition, effect, token, value):
         native = e.add_effect(target, payload, data["round"], stack=True)
         if native is None:
             return f"{target['name']}: статус отклонён штатной защитой"
-        if not _timed(data, token, owner, ident, effect, value, native["id"]):
+        if not _timed(data, token, owner, ident, effect, value, native["id"], source=source):
             target["effects"].remove(native)
             return f"{target['name']}: предел стаков"
         return f"{target['name']}: {e.EFFECT_KINDS[status]}"
@@ -439,18 +472,17 @@ def _dispatch(data, trigger, event, *, deferred=False):
     definitions = data[COMPONENT]["abilities"]
     for owner, character_id in _owners(data):
         actor = e.participant(data, owner)
-        state = actor.get(OWNER_STATE)
-        if not state:
-            continue
-        for ident in sorted(state["abilities"]):
+        state = actor.get(OWNER_STATE, {})
+        for source, ident, assigned in sorted(_sources(data, actor), key=lambda row: row[1]):
             definition = definitions[ident]
             if (definition["trigger"] == trigger and trigger != "manual" and not _continuous(definition)
                     and (definition.get("reaction_timing") == "after_attack") == deferred
                     and _owner_matches(owner, event, definition.get("trigger_actor", "any"))):
-                _run(data, owner, ident, definition, dict(event, owner=character_id))
+                _run(data, owner, ident, definition, dict(event, owner=character_id), assigned, source=source)
         if not deferred and _owner_matches(owner, event):
-            for key in sorted(state["resources"]):
-                _resource_rule(data, owner, key, trigger)
+            for key in sorted(state.get("resources", {})):
+                if _balance(data, actor, key) is not None:
+                    _resource_rule(data, owner, key, trigger)
     if not deferred and trigger != "attack_attempt":
         consume(data, event, once=False, ordinal=existing)
 
@@ -486,7 +518,7 @@ def prune_timed(data):
 
 
 def validate_runtime(data):
-    from kalista_abilities import _choice, _conditions, _duration, _id, _integer, _number, _object, _sequence
+    from kalista_abilities import _choice, _conditions, _duration, _id, _integer, _number, _object, _sequence, _text
 
     owners = character_bindings(data)
     component = data[COMPONENT]
@@ -498,9 +530,18 @@ def validate_runtime(data):
         for row in actor[TIMED]:
             _object(row, {"owner", "ability", "effect", "kind", "value", "duration", "left",
                           "applied_turn", "applied_round"}, "Действующий эффект",
-                    {"native", "stat", "element", "resource", "conditions"})
+                    {"native", "stat", "element", "resource", "conditions", "item_source"})
             _choice(row["owner"], owners, "Владелец эффекта")
             _choice(row["ability"], component["abilities"], "Определение действующего эффекта")
+            if "item_source" in row:
+                _text(row["item_source"], "Источник предмета", required=True)
+                from kalista_items import consumable_sources
+
+                actor_owner = e.participant(data, row["owner"])
+                sources = [*_sources(data, actor_owner, inactive=True), *consumable_sources(actor_owner)]
+                if not any(source == row["item_source"] and ident == row["ability"]
+                           for source, ident, _ in sources):
+                    raise ValueError("Неизвестный источник предмета")
             _id(row["effect"], "ID эффекта")
             _choice(row["kind"], MODIFIERS | {"status", "shield", "resource_max"}, "Вид действующего эффекта")
             _number(row["value"], "Величина эффекта")
@@ -563,7 +604,13 @@ def lifecycle(data, trigger, token=None):
     for owner, _ in _owners(data):
         if token is not None and token != owner:
             continue
-        for ident, assigned in e.participant(data, owner).get(OWNER_STATE, {}).get("abilities", {}).items():
+        actor = e.participant(data, owner)
+        entries = list(_sources(data, actor, inactive=True))
+        if "custom_items" in data:
+            from kalista_items import consumable_sources
+
+            entries.extend(consumable_sources(actor))
+        for _, ident, assigned in entries:
             if scope:
                 assigned["uses"][scope] = 0
             if trigger == "turn_start":
@@ -640,9 +687,9 @@ def _modifiers(data, token, event):
                 and _condition(data, row.get("conditions"), row["owner"], event))
     for owner, _ in _owners(data):
         source = e.participant(data, owner)
-        for ident, assigned in source.get(OWNER_STATE, {}).get("abilities", {}).items():
+        for _, ident, assigned in _sources(data, source):
             definition = data[COMPONENT]["abilities"][ident]
-            if not _continuous(definition) or not _eligible(data, owner, ident, definition, event):
+            if not _continuous(definition) or not _eligible(data, owner, definition, event, assigned):
                 continue
             for effect in definition["effects"]:
                 selectors = [effect["target"]] if "target" in effect else definition["targets"]
@@ -784,7 +831,7 @@ def notify_change(data, token, before_hp, before_mana, *, rest=False, origin="sy
         e.refresh_turn_order(data)
 
 
-def _activation(data, identity, character_id, ability_id, target):
+def _activation(data, identity, character_id, ability_id, target, *, item=None):
     bindings = character_bindings(data)
     if not isinstance(identity, Identity) or (identity.role == "gm" and identity.controller_id != "gm"):
         raise ValueError("Требуется авторизованный контроллер")
@@ -793,14 +840,21 @@ def _activation(data, identity, character_id, ability_id, target):
     definition = data.get(COMPONENT, {}).get("abilities", {}).get(ability_id)
     if not definition or definition["trigger"] != "manual":
         raise ValueError("Способность не поддерживает ручную активацию")
-    if ability_id not in e.participant(data, owner).get(OWNER_STATE, {}).get("abilities", {}):
-        raise ValueError("Способность не назначена персонажу")
+    actor = e.participant(data, owner)
+    if item is None:
+        resolved = next(((source, state) for source, ident, state in _sources(data, actor)
+                         if ident == ability_id), None)
+        if resolved is None:
+            raise ValueError("Способность не назначена персонажу")
+        source, entry = resolved
+    else:
+        from kalista_items import INSTANCE
+
+        source = f"consume:{item['id']}"
+        entry = item[INSTANCE]["states"][ability_id]
     e.check_action_limit(data, owner, reaction=not definition.get("counts_action", True))
     if data["combat_active"] and (not e.get_current_actor(data) or e.actor_token(e.get_current_actor(data)) != owner):
         raise ValueError("Сейчас ход другого участника")
-    actor = e.participant(data, owner)
-    state = actor[OWNER_STATE]
-    entry = state["abilities"][ability_id]
     if not _alive(actor):
         raise ValueError("У персонажа 0 HP")
     if not entry["enabled"] or not definition["enabled"]:
@@ -811,23 +865,24 @@ def _activation(data, identity, character_id, ability_id, target):
         raise ValueError("Закончились заряды")
     if any(entry["uses"][key] >= cap for key, cap in definition["limits"].items()):
         raise ValueError("Достигнут лимит применений")
-    if any(state["resources"].get(key, {}).get("current", 0) < cost
+    if any((_balance(data, actor, key) or {}).get("current", 0) < cost
            for key, cost in definition["costs"].items()):
         raise ValueError("Не хватает ресурса")
-    event = dict(trigger="manual", origin="manual", source=owner, target=target, selected=target)
+    event = dict(trigger="manual", origin="item" if item is not None else "manual",
+                 source=owner, target=target, selected=target,
+                 _assigned_ability=ability_id, _assigned_entry=entry)
     if not _condition(data, definition["conditions"], owner, event):
         raise ValueError("Условия активации не выполнены")
-    for effect, targets, _ in _effects(data, owner, ability_id, definition, event, manual=True):
+    for effect, targets, _ in _effects(data, owner, definition, event, entry, manual=True):
         if effect["kind"] in MODIFIERS:
             _supported_modifier(effect)
         if effect["kind"] in {"resource_change", "resource_max"}:
             for token in targets:
-                balances = e.participant(data, token).get(OWNER_STATE, {}).get("resources", {})
-                if effect["resource"] not in balances:
+                if _balance(data, e.participant(data, token), effect["resource"]) is None:
                     raise ValueError("Ресурс эффекта не назначен цели")
     if not definition["chance"]:
         raise ValueError("Вероятность срабатывания равна 0%")
-    return owner, definition, event
+    return owner, definition, event, entry, source
 
 
 def activation_problem(data, identity, character_id, ability_id, *, target=None):
@@ -841,10 +896,14 @@ def activation_problem(data, identity, character_id, ability_id, *, target=None)
 
 @atomic
 def activate(data, identity, character_id, ability_id, *, target=None):
-    owner, definition, event = _activation(data, identity, character_id, ability_id, target)
-    if not _run(data, owner, ability_id, definition, event, manual=True):
+    return _activate(data, identity, character_id, ability_id, target)
+
+
+def _activate(data, identity, character_id, ability_id, target, *, item=None):
+    owner, definition, event, entry, source = _activation(data, identity, character_id, ability_id, target, item=item)
+    if not _run(data, owner, ability_id, definition, event, entry, manual=True, source=source):
         return False
-    emit(data, "manual", origin="manual", source=owner, target=target, ability_id=ability_id)
+    emit(data, "manual", origin=event["origin"], source=owner, target=target, ability_id=ability_id)
     actor = e.participant(data, owner)
     e.record_turn_action(data, owner, definition["name"], actor["name"], definition["name"],
                          counts=definition.get("counts_action", True))

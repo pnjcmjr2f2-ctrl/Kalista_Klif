@@ -129,7 +129,8 @@ def persist(root,section,values,expected,item_id=None):
             if section_revision is not None and section_revision != revision:
                 raise ValueError("Игра обновилась; нажми «Обновить раздел» и повтори правку")
         if item_id:
-            candidate = use_player_item(latest, item_id, expected, campaign_id=campaign_id, character_id=character_id)
+            candidate = use_player_item(latest, item_id, expected, campaign_id=campaign_id,
+                                        character_id=character_id, identity=session_identity(st.session_state))
         else:
             candidate = edit_player_sheet(latest, section, values, expected, campaign_id=campaign_id, character_id=character_id)
         candidate=e.migrate_save(candidate)
@@ -230,12 +231,18 @@ def inventory(data,root):
             cols[0].markdown(e.rarity_badge(item),unsafe_allow_html=True)
             cols[1].write('× '+str(item['qty']))
             if item['desc']:cols[0].caption(item['desc'])
-            if item['use']:
+            meta = item.get("custom_item")
+            if meta and meta["snapshot"]["use_ability"]:
+                if cols[2].button('Применить', key=widget_key('ps_use_'+item['id']),
+                                  disabled=item['qty']<1 or _sheet_scope.get()[1] is not None):
+                    commit(root,'inventory',None,expected,item['id'])
+            elif item['use']:
                 cols[0].caption('Применение: '+{'heal':'лечение','mana':'восстановление маны','shield':'щит'}[item['use']['kind']]+' · '+str(item['use']['value']))
                 if cols[2].button('Применить',key=widget_key('ps_use_'+item['id']),disabled=item['qty']<1 or item['use']['value']<=0 or _sheet_scope.get()[1] is not None):commit(root,'inventory',None,expected,item['id'])
-            if cols[3].button('🗑',key=widget_key('ps_item_'+item['id']+'_delete'),help='Удалить предмет'):
+            if not meta and cols[3].button('🗑',key=widget_key('ps_item_'+item['id']+'_delete'),help='Удалить предмет'):
                 commit(root,'inventory',dict(items=[x for x in expected['items'] if x['id']!=item['id']],currency=expected['currency']),expected)
-        with st.expander('Изменить предмет · '+item['name']):item_form(data,root,item,expected)
+        if not meta:
+            with st.expander('Изменить предмет · '+item['name']):item_form(data,root,item,expected)
     with st.expander('Добавить предмет',expanded=not p['inventory']):item_form(data,root,None,expected)
 
 
@@ -278,6 +285,17 @@ def equipment(data,root):
 
 def gear_form(root,item,expected,default_slot="Резерв"):
     x=item or dict(id='new_'+default_slot,slot=default_slot,name='',description='',bonuses={},equipped=default_slot!='Резерв');prefix='ps_gear_'+x['id']
+    if "custom_item" in x:
+        label = "Снять" if x["equipped"] else "Надеть"
+        if st.button(label, key=widget_key(prefix+"_toggle"), disabled=_sheet_scope.get()[1] is not None):
+            replacement = deepcopy(expected)
+            for row in replacement:
+                if row["id"] == x["id"]:
+                    row["equipped"] = not x["equipped"]
+                elif not x["equipped"] and row["slot"] == x["slot"]:
+                    row["equipped"] = False
+            commit(root, "equipment", replacement, expected)
+        return
     with st.form(widget_key(prefix)):
         name=st.text_input('Название',x['name'],key=draft_widget_key(prefix+'_name'))
         slots=list(EQUIPMENT_SLOTS)+['Резерв']+([x['slot']] if x['slot'] not in EQUIPMENT_SLOTS and x['slot']!='Резерв' else [])
@@ -307,7 +325,7 @@ def attributes(data,root):
     a=active_character(data);p=a['sheet_profile'];expected=baseline(data,'attributes')
     st.markdown("<div class='main-title' style='font-size:1.6rem'>Характеристики</div>",unsafe_allow_html=True)
     st.info(f"Свободные очки: **{p['free_points']}** · Уровень **{p['level']}**")
-    gear=gear_totals(p, owner=equipment_owner(data, sheet_token(data)))
+    gear=gear_totals(p, owner=equipment_owner(data, sheet_token(data)), data=data, actor=a)
     with st.expander('Характеристики',expanded=True):
         for stat in STATS:
             cols=st.columns([2,1,1,1,1])

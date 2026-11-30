@@ -2084,7 +2084,8 @@ def render_player():
             render_campaign_sheet(section, data, character_id=character_id)
         return
     if section == "Бой":
-        if combatant.get(OWNER_STATE) or combatant.get(ability_runtime.TIMED):
+        if (combatant.get(OWNER_STATE) or combatant.get(ability_runtime.TIMED)
+                or next(ability_runtime._sources(data, combatant), None)):
             with st.expander("Мои способности и ресурсы"):
                 ability_ui.render_sheet(data, identity, character_id, token, campaign_id, revision, campaign_write)
         actor=get_current_actor(data) if data['combat_active'] else None

@@ -14,6 +14,12 @@ from kalista_storage import StaleState, create_snapshot, load_current_state, res
 from проверка_пользовательских_способностей import GM, PLAYER, condition, definition, fixture
 
 
+def item_template(name, slot="", **changes):
+    return dict(name=name, description="", category="Артефакт", slot=slot, rarity="Обычный",
+                bonuses={}, price=0, min_level=1, stackable=False, abilities=[], resources=[],
+                use_ability=None, charges=0, scaling={}) | changes
+
+
 class RuntimeTests(TestCase):
     def setUp(self):
         self.game = fixture()
@@ -384,6 +390,160 @@ class RuntimeTests(TestCase):
                 losses.append(1000-e.participant(data, "enemy:1")["hp"])
             self.assertEqual(losses, [round(damage), round(damage)] if roll < .65 and not retaliation_dodge
                              and distance == "Ближняя" else [0, 0])
+
+    def test_item_artifact_sources_survive_reequip(self):
+        import kalista_items as items
+
+        hero, token = self.register_test_actor(self.game, "artifact")
+        self.put("ward", "passive", "hp_changed", [dict(id="ward", kind="stat_modifier", stat="armor", value=20)])
+        self.put("answer", "reactive", "attack_attempt", [
+            dict(id="answer", kind="damage", value=5, damage_type="Физический", target="source")
+        ], targets=["source"], trigger_actor="target", charges=2, cooldown=3)
+        self.put("glow", "active", "manual", [
+            dict(id="glow", kind="stat_modifier", stat="armor", value=2)
+        ])
+        first = items.put_template(self.game, GM, item_template("Печать", "Кольцо 1",
+                     abilities=["ward", "answer", "glow"], resources=["rage"]))
+        second = items.put_template(self.game, GM, item_template("Другая печать", "Кольцо 2",
+                      abilities=["answer"]))
+        instance = items.grant_item(self.game, GM, hero, first)
+        other = items.grant_item(self.game, GM, hero, second)
+        items.equip_item(self.game, PLAYER, hero, instance)
+        items.equip_item(self.game, PLAYER, hero, other)
+        candidate = e.participant(self.game, token)
+        self.assertEqual(candidate[a.OWNER_STATE]["resources"]["rage"]["current"], 2)
+        r._resource(self.game, token, "rage", -1)
+        event = dict(source="enemy:1", target=token, damage_type="Физический", origin="attack")
+        _, target, _ = r.prepare_damage(self.game, event, 20)
+        self.assertEqual(e.effective_defense(target, "Физический"), candidate["armor"] + 20)
+        a.assign_ability(self.game, GM, hero, "ward")
+        _, target, _ = r.prepare_damage(self.game, event, 20)
+        self.assertEqual(e.effective_defense(target, "Физический"), candidate["armor"] + 20)
+        a.revoke_ability(self.game, GM, hero, "ward")
+        e.start_combat(self.game)
+        with patch.object(e.random, "random", return_value=.99):
+            self.strike("enemy:1", token)
+        with self.assertRaisesRegex(ValueError, "вне боя"):
+            items.equip_item(self.game, PLAYER, hero, instance, equipped=False)
+        state = e.participant(self.game, token)["sheet_profile"]["equipment"]
+        counters = {row["id"]: row[items.INSTANCE]["states"]["answer"] for row in state}
+        winner, = [key for key, value in counters.items() if value["charges_left"] == 1]
+        self.assertEqual(counters[winner]["cooldown_left"], 3)
+        self.assertEqual(self.hp("enemy:1"), 195)
+        e.end_combat(self.game)
+        items.equip_item(self.game, PLAYER, hero, instance, equipped=False)
+        with self.assertRaisesRegex(ValueError, "не назначен"):
+            r._resource(self.game, token, "rage", 1)
+        _, target, _ = r.prepare_damage(self.game, event, 20)
+        self.assertEqual(e.effective_defense(target, "Физический"), e.participant(self.game, token)["armor"])
+        items.equip_item(self.game, PLAYER, hero, instance)
+        actor = e.participant(self.game, token)
+        self.assertEqual(actor[a.OWNER_STATE]["resources"]["rage"]["current"], 1)
+        state = actor["sheet_profile"]["equipment"]
+        self.assertEqual(next(row for row in state if row["id"] == winner)[items.INSTANCE]["states"]["answer"],
+                         counters[winner])
+        self.assertTrue(r.activate(self.game, PLAYER, hero, "glow"))
+        self.assertEqual(self.actor(token)[r.TIMED][0]["item_source"], f"item:{instance}")
+        items.equip_item(self.game, PLAYER, hero, instance, equipped=False)
+        self.assertFalse(self.actor(token).get(r.TIMED))
+        with self.assertRaises(ValueError):
+            items.equip_item(self.game, PLAYER, HERO_ID, instance, equipped=False)
+
+    def test_item_consumable_is_atomic_and_preserves_quantity(self):
+        import kalista_items as items
+        from kalista_player_model import sheet_snapshot, use_player_item
+
+        hero, token = self.register_test_actor(self.game, "tonic")
+        a.assign_resource(self.game, GM, hero, "rage")
+        self.put("tonic", "active", "manual", [
+            dict(id="heal", kind="heal", value=25),
+            dict(id="fuel", kind="resource_change", value=2, resource="rage"),
+            dict(id="shield", kind="shield", value=7, duration=dict(unit="rounds", count=1)),
+        ], conditions=condition("hp_percent", "lt", 100, actor="owner"))
+        key = items.put_template(self.game, GM, item_template("Тоник", category="Расходник",
+                                                                  stackable=True, use_ability="tonic"))
+        ident = items.grant_item(self.game, GM, hero, key)
+        duplicate = items.grant_item(self.game, GM, hero, key)
+        items.merge_stacks(self.game, GM, hero, ident, duplicate)
+        with self.assertRaisesRegex(ValueError, "Условия"):
+            items.use_item(self.game, PLAYER, hero, ident)
+        self.actor(token)["hp"] = 10
+        self.game = use_player_item(self.game, ident, sheet_snapshot(self.game, "inventory", character_id=hero),
+                                    character_id=hero, identity=PLAYER)
+        current = self.actor(token)
+        self.assertEqual(current["hp"], 35)
+        self.assertEqual(current[a.OWNER_STATE]["resources"]["rage"]["current"], 4)
+        self.assertEqual(current["effects"][0]["value"], 7)
+        self.assertEqual(current["sheet_profile"]["inventory"][0]["qty"], 1)
+        before = deepcopy(self.game)
+        with self.assertRaisesRegex(ValueError, "границ"):
+            items.use_item(self.game, PLAYER, hero, ident)
+        self.assertEqual(self.game, before)
+        with self.assertRaises(ValueError):
+            items.use_item(self.game, PLAYER, HERO_ID, ident)
+        with self.assertRaises(ValueError):
+            items.grant_item(self.game, PLAYER, hero, key)
+        a.set_resource(self.game, GM, hero, "rage", current=0)
+        charged = items.put_template(self.game, GM, item_template(
+            "Флакон", category="Расходник", use_ability="tonic", charges=2))
+        flask = items.grant_item(self.game, GM, hero, charged)
+        for remaining in (1, 0):
+            self.assertTrue(items.use_item(self.game, PLAYER, hero, flask))
+            row = next(row for row in self.actor(token)["sheet_profile"]["inventory"] if row["id"] == flask)
+            self.assertEqual(row[items.INSTANCE]["charges_left"], remaining)
+            self.assertEqual(row["qty"], int(bool(remaining)))
+        before = deepcopy(self.game)
+        with self.assertRaises(ValueError):
+            items.use_item(self.game, PLAYER, hero, flask)
+        self.assertEqual(self.game, before)
+
+    def test_item_sets_snapshots_scaling_and_storage(self):
+        import kalista_items as items
+        from kalista_player_model import recalc_player
+        from kalista_characters import equipment_owner
+
+        hero, token = self.register_test_actor(self.game, "set")
+        first_row = item_template("Плащ", "Нагрудник", bonuses={"Броня": 5},
+                                  scaling={"Броня": {"mode": "linear", "rate": 1}})
+        first = items.put_template(self.game, GM, first_row)
+        second = items.put_template(self.game, GM, item_template("Браслет", "Кольцо 1"))
+        items.put_set(self.game, GM, dict(name="Дозор", parts=[first, second], tiers=[
+             dict(count=2, bonuses={"Броня": 9}, scaling={}, abilities=["low_hp"], resources=[])
+        ]))
+        coat, duplicate, ring = [items.grant_item(self.game, GM, hero, key)
+                                  for key in (first, first, second)]
+        self.assertEqual([items.preview_template(self.game, GM, first, level)["Броня"]
+                          for level in (1, 100, 500, 1000, 1650)], [5, 104, 504, 1004, 1654])
+        items.put_template(self.game, GM, {**first_row, "bonuses": {"Броня": 30}},
+                           template_id=first, update=True)
+        items.configure_instance(self.game, GM, hero, coat, overrides={"Броня": 15})
+        items.equip_item(self.game, PLAYER, hero, duplicate)
+        self.assertEqual(self.actor(token)["armor"], 19)
+        items.equip_item(self.game, PLAYER, hero, coat)
+        self.assertEqual(self.actor(token)["armor"], 25)
+        self.assertFalse(list(items.ability_sources(self.game, self.actor(token))))
+        items.equip_item(self.game, PLAYER, hero, ring)
+        self.assertEqual(self.actor(token)["armor"], 34)
+        self.assertEqual([ident for _, ident, _ in items.ability_sources(self.game, self.actor(token))], ["low_hp"])
+        for _ in range(2):
+            recalc_player(self.actor(token), owner=equipment_owner(self.game, token), data=self.game)
+        self.assertEqual(self.actor(token)["armor"], 34)
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "kalista_save.json"
+            saved = write_state(path, self.game, revision(""), e.migrate_save)
+            cold, rev = load_current_state(path)
+            self.assertEqual((cold, rev), (self.game, saved))
+            exported = Path(directory) / "export.json"
+            exported.write_bytes(path.read_bytes())
+            self.assertEqual(load_current_state(exported)[0], self.game)
+            snap = create_snapshot(path)
+            with self.assertRaises(StaleState):
+                items.write_item_operation(path, PLAYER, revision(""), items.equip_item, hero, ring, equipped=False)
+            _, current = items.write_item_operation(path, PLAYER, rev, items.equip_item, hero, ring, equipped=False)
+            cold, _ = load_current_state(path)
+            self.assertEqual(e.participant(cold, token)["armor"], 25)
+            self.assertFalse(list(items.ability_sources(cold, e.participant(cold, token))))
+            self.assertEqual(restore_snapshot(path, snap, current, e.migrate_save), self.game)
 
     def test_streamlit_constructor_and_player_activation(self):
         from shutil import copyfile

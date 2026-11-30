@@ -116,7 +116,7 @@ def assign_loot(data,loot_id,recipient,changes=None):
                 validate_item_use(copy['use'])
                 character['inventory'].append(copy)
         if recipient != 'player':
-            ensure_player_sheet(character, owner=item_owner)
+            ensure_player_sheet(character, owner=item_owner, data=candidate)
         record['item']=item;record['recipient']=recipient
     data.clear()
     data.update(candidate)

@@ -622,6 +622,10 @@ def validate_current_save(data):
         from kalista_scenarios import validate_scenario
 
         validate_scenario(data)
+    if version == 34:
+        from kalista_items import validate_items
+
+        validate_items(data)
     if ("custom_abilities" in data or "custom_ability_state" in data
             or any({"custom_abilities", "custom_ability_state"} & actor.keys()
                    for actor in data["characters"].values())):

@@ -32,7 +32,7 @@ def preview_equipment(data,item,owner,loot=False):
         p['equipment']=[x for x in p['equipment'] if x.get('id')!=new.get('id')]
         for x in p['equipment']:
             if x['slot']==slot:x['equipped']=False
-        new['equipped']=True;ensure_growth(new,item_owner,p['level']);p['equipment'].append(new);recalc_player(ally, owner=item_owner)
+        new['equipped']=True;ensure_growth(new,item_owner,p['level']);p['equipment'].append(new);recalc_player(ally, owner=item_owner, data=candidate)
     before=totals(data,owner);after=totals(candidate,owner)
     rows=[(label,value,after[label]) for label,value in before.items() if abs(value-after[label])>1e-8]
     return dict(slot=slot,replaces=names,rows=rows)

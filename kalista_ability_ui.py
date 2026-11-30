@@ -607,8 +607,9 @@ def render_sheet(data, identity, character_id, token, campaign_id, revision, wri
     catalog = data.get(a.COMPONENT, {})
     definitions = catalog.get("abilities", {})
     resources = catalog.get("resources", {})
-    abilities = state.get("abilities", {})
-    balances = state.get("resources", {})
+    abilities = {ident: (source, entry) for source, ident, entry in runtime._sources(data, actor)}
+    balances = {key: entry for key, entry in state.get("resources", {}).items()
+                if runtime._balance(data, actor, key) is not None}
     native_ids = {item["id"] for item in actor.get("effects", ())}
     effects = [row for row in actor.get(runtime.TIMED, ())
                if "native" not in row or row["native"] in native_ids]
@@ -627,9 +628,11 @@ def render_sheet(data, identity, character_id, token, campaign_id, revision, wri
         for row in effects:
             left = f" · осталось: {row['left']}" if row["left"] else ""
             st.write(f"{OPERATIONS[row['kind']]} · {DURATIONS[row['duration']['unit']]}{left}")
-    for key, entry in abilities.items():
+    for key, (source, entry) in abilities.items():
         definition = definitions[key]
         with st.expander(names[key], expanded=definition["activation"] == "active"):
+            if source:
+                st.caption("От экипировки" if source.startswith("item:") else "Бонус комплекта")
             if definition["description"]:
                 st.write(definition["description"])
             _summary(definition, names, resource_names, level=level, overrides=entry["overrides"])

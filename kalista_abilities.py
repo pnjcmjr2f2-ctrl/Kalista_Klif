@@ -506,6 +506,10 @@ def _edit(data, identity, operation, character_id=_NO_OWNER, *, campaign_id=None
         candidate["characters"] = {**data["characters"], character_id: {**actor, OWNER_STATE: owner}}
     result = operation(component, owner)
     validate_custom_abilities(candidate)
+    if "custom_items" in candidate:
+        from kalista_items import validate_items
+
+        validate_items(candidate)
     data[COMPONENT] = component
     if owner is not None:
         actor[OWNER_STATE] = owner

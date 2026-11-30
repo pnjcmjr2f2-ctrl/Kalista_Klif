@@ -17,15 +17,29 @@ def number(value,label,minimum=None):
     if isinstance(value,bool) or not isinstance(value,(int,float)) or not math.isfinite(value) or (minimum is not None and value<minimum):
         raise ValueError('Неверное число: '+label)
 
-def gear_totals(profile, *, owner="ally"):
+def gear_totals(profile, *, owner="ally", data=None, actor=None):
     totals={key:0 for key in BONUSES}
     for item in profile['equipment']:
         ensure_growth(item,owner,profile['level'])
         if item['equipped']:
-            for key,value in effective_item(item)['bonuses'].items(): totals[key]+=value
+            bonuses = effective_item(item)['bonuses']
+            if "custom_item" in item:
+                from kalista_items import INSTANCE, instance_bonuses
+
+                if profile["level"] < item[INSTANCE]["snapshot"]["min_level"]:
+                    continue
+                bonuses = instance_bonuses(item, bonuses, profile["level"])
+            for key, value in bonuses.items():
+                totals[key] += value
+    if data is not None and "custom_items" in data:
+        from kalista_items import set_bonuses
+
+        for bonus in set_bonuses(data, actor):
+            for key, value in bonus.items():
+                totals[key] += value
     return totals
 
-def ensure_player_sheet(ally, *, owner="ally"):
+def ensure_player_sheet(ally, *, owner="ally", data=None):
     p=ally.get('sheet_profile')
     if not p: return
     for item in p['equipment']:
@@ -40,7 +54,7 @@ def ensure_player_sheet(ally, *, owner="ally"):
     p.setdefault('currency',{key:p.get('reference',{}).get('coins',{}).get(code,0) for key,code in (('gold','gp'),('silver','sp'),('copper','cp'))})
     p.setdefault('quests',[]);p.setdefault('biography','');p.setdefault('portrait_url','')
     p.setdefault('xp',0);p.setdefault('xp_known',False)
-    g=gear_totals(p, owner=owner)
+    g=gear_totals(p, owner=owner, data=data, actor=ally)
     p.setdefault('stat_adjustments',{key:p['stats'][key]-p['base_stats'][key]-g[key] for key in STATS})
     p.setdefault('formula_adjustments',dict(hp=ally['hp_max']-(p['level']*20+p['stats']['Выносливость']*10),
         armor=ally['armor']-(10+p['stats']['Выносливость']*5+g['Броня']),
@@ -105,8 +119,18 @@ def validate_player_sheet(ally):
     for key in ('hp','armor','attack','critical_damage','critical_chance'): number(p['formula_adjustments'].get(key),key)
     for key in ('Огонь','Земля','Вода','Воздух','Тьма','Свет'): number(p['resist_adjustments'].get(key),key)
 
-def recalc_player(ally, *, owner="ally"):
-    p=ally['sheet_profile'];advance_levels(p);g=gear_totals(p, owner=owner);a=p['formula_adjustments']
+def recalc_player(ally, *, owner="ally", data=None):
+    p = ally["sheet_profile"]
+    advance_levels(p)
+    if data is not None and "custom_items" in data:
+        from kalista_characters import character_bindings
+        from kalista_engine import participant
+        from kalista_items import sync_equipment
+
+        token = next(token for token in character_bindings(data) if participant(data, token) is ally)
+        sync_equipment(data, token)
+    g = gear_totals(p, owner=owner, data=data, actor=ally)
+    a = p["formula_adjustments"]
     p['stats']={key:max(0,p['base_stats'][key]+g[key]+p['stat_adjustments'][key]) for key in STATS}
     ally['spell_power']=max(0,(p['stats']['Интеллект']/5+g['Сила заклинаний'])/100)
     ally['hp_max']=max(1,round(p['level']*20+p['stats']['Выносливость']*10+a['hp']))
@@ -221,7 +245,7 @@ def edit_player_sheet(data, section, values, expected, *, campaign_id=None, char
     owner = equipment_owner(candidate, token)
     before_hp, before_mana = a["hp"], a.get("mana_current", 0)
     if _sheet_snapshot(a, section)!=expected: raise ValueError('Этот раздел уже изменился. Нажми «Обновить раздел» и повтори правку.')
-    ensure_player_sheet(a, owner=owner)
+    ensure_player_sheet(a, owner=owner, data=candidate)
     p = a['sheet_profile']
     if section=='identity':
         if set(values)!= {'name','race','klass','portrait_url','biography'}: raise ValueError('Неверная правка персонажа')
@@ -231,8 +255,16 @@ def edit_player_sheet(data, section, values, expected, *, campaign_id=None, char
             if actor_token(actor)==token: actor['name']=a['name']
     elif section=='inventory':
         if set(values)!= {'items','currency'}: raise ValueError('Неверная правка инвентаря')
+        from kalista_items import protect_sheet_items
+
+        protect_sheet_items(p["inventory"], values["items"])
         p['inventory']=deepcopy(values['items']);p['currency']=deepcopy(values['currency'])
-    elif section=='equipment': p['equipment']=deepcopy(values)
+    elif section=='equipment':
+        from kalista_items import protect_sheet_items
+
+        protect_sheet_items(p["equipment"], values, equipment=True, combat=candidate["combat_active"],
+                            level=p["level"])
+        p['equipment']=deepcopy(values)
     elif section=='notes': p['notes']=values
     elif section=='quests': p['quests']=deepcopy(values)
     elif section=='actions':
@@ -262,7 +294,7 @@ def edit_player_sheet(data, section, values, expected, *, campaign_id=None, char
             if request['status']=='pending' and request.get('source', 'ally') == token:request.update(status='rejected',message='Персонаж отдыхает; предложи действие заново')
     else:raise ValueError('Неизвестный раздел')
     validate_player_sheet(a)
-    recalc_player(a, owner=owner)
+    recalc_player(a, owner=owner, data=candidate)
     if section in ("actions", "attributes"):
         initialize_actor(a)
     if section=='actions':
@@ -274,7 +306,7 @@ def edit_player_sheet(data, section, values, expected, *, campaign_id=None, char
         notify_change(candidate, token, before_hp, before_mana, rest=section == "rest")
     return candidate
 
-def use_player_item(data, item_id, expected, *, campaign_id=None, character_id=COMPANION_ID):
+def use_player_item(data, item_id, expected, *, campaign_id=None, character_id=COMPANION_ID, identity=None):
     from kalista_engine import record_turn_action
 
     candidate = deepcopy(data)
@@ -282,9 +314,15 @@ def use_player_item(data, item_id, expected, *, campaign_id=None, character_id=C
     token = get_character(candidate, character_id).combat_token
     owner = equipment_owner(candidate, token)
     before_hp, before_mana = a["hp"], a.get("mana_current", 0)
-    ensure_player_sheet(a, owner=owner)
+    ensure_player_sheet(a, owner=owner, data=candidate)
     if _sheet_snapshot(a, 'inventory')!=expected: raise ValueError('Инвентарь изменился. Обнови раздел.')
     item=next((x for x in a['sheet_profile']['inventory'] if x['id']==item_id),None)
+    if item and "custom_item" in item:
+        from kalista_items import use_item
+
+        if not use_item(candidate, identity, character_id, item_id, campaign_id=campaign_id):
+            raise ValueError("Способность предмета не сработала")
+        return candidate
     if not item or item['qty']<1 or not item['use']: raise ValueError('Предмет недоступен')
     use=item['use'];value=use['value']
     if use['kind']=='heal':
