@@ -241,5 +241,182 @@ class RuntimeTests(TestCase):
             self.assertEqual(restore_snapshot(path, snapshot, load_current_state(path)[1], e.migrate_save), self.game)
 
 
+    def test_streamlit_constructor_and_player_activation(self):
+        from shutil import copyfile
+
+        from streamlit.testing.v1 import AppTest
+        from проверка_авторизации import access
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            script = root / "kalista_app.py"
+            copyfile(Path(__file__).with_name(script.name), script)
+            save = root / "kalista_save.json"
+            del self.game[a.COMPONENT]
+            e.recalc(self.game)
+            e.set_initiative(self.game, "ally", 999)
+            e.set_initiative(self.game, "enemy:1", 998)
+            write_state(save, self.game, revision(""), e.migrate_save)
+
+            def run(app):
+                app.run()
+                self.assertFalse(list(app.exception), list(app.exception))
+
+            def widget(app, kind, label):
+                return next(row for row in getattr(app, kind) if row.label == label)
+
+            def click(app, label):
+                button = widget(app, "button", label)
+                self.assertFalse(button.disabled, label)
+                button.click()
+                run(app)
+
+            def client(login, password):
+                app = AppTest.from_file(str(script), default_timeout=25)
+                app.secrets["access"] = access()
+                run(app)
+                app.selectbox(key="account_login").set_value(login)
+                app.text_input(key="account_password").set_value(password)
+                click(app, "Войти")
+                return app
+
+            def section(app, section):
+                widget(app, "radio", "Раздел конструктора").set_value(section)
+                run(app)
+
+            gm = client("Ведущий", "gm-test")
+            gm.radio(key="page").set_value("Способности")
+            run(gm)
+            section(gm, "Ресурсы")
+            widget(gm, "text_input", "Название ресурса").set_value("Жар")
+            widget(gm, "number_input", "Максимальный запас").set_value(5)
+            widget(gm, "number_input", "Начальный запас").set_value(3)
+            click(gm, "Сохранить ресурс")
+            state, _ = load_current_state(save)
+            resource, = state[a.COMPONENT]["resources"]
+
+            section(gm, "Способности")
+            if any(row.label == "Перезагрузить форму" for row in gm.button):
+                click(gm, "Перезагрузить форму")
+            before = save.read_bytes()
+            click(gm, "Сохранить способность")
+            self.assertTrue(any("Название способности" in row.value for row in gm.error))
+            self.assertEqual(before, save.read_bytes())
+            widget(gm, "text_input", "Название способности").set_value("Горячая защита")
+            widget(gm, "number_input", "Количество эффектов").set_value(2)
+            run(gm)
+            effects = [row for row in gm.selectbox if row.label == "Вид эффекта"]
+            effects[0].set_value("shield")
+            effects[1].set_value("outgoing_multiplier")
+            run(gm)
+            st_name = "abilityedit:None:definition:new:effect:0:shield:"
+            gm.number_input(key=st_name+"value").set_value(40.)
+            gm.selectbox(key=st_name+"scaling:mode").set_value("linear")
+            widget(gm, "number_input", "Перезарядка в личных ходах").set_value(2)
+            widget(gm, "multiselect", "Какие ресурсы расходуются").set_value([resource])
+            run(gm)
+            gm.number_input(key=st_name+"scaling:linear:rate").set_value(1.)
+            widget(gm, "number_input", "Уровень предпросмотра").set_value(50)
+            run(gm)
+            self.assertTrue(any("Щит" in row.value and "89" in row.value for row in gm.markdown))
+            click(gm, "Проверить способность")
+            self.assertTrue(any("прошло проверку" in row.value for row in gm.success))
+            click(gm, "Сохранить способность")
+            active, = load_current_state(save)[0][a.COMPONENT]["abilities"]
+            click(gm, "Скопировать способность")
+            records = load_current_state(save)[0][a.COMPONENT]["abilities"]
+            clone, = set(records)-{active}
+            self.assertEqual(records[active]["effects"], records[clone]["effects"])
+
+            widget(gm, "selectbox", "Определение").set_value("")
+            run(gm)
+            widget(gm, "text_input", "Название способности").set_value("Резкий ответ")
+            widget(gm, "selectbox", "Тип способности").set_value("reactive")
+            widget(gm, "selectbox", "Вид эффекта").set_value("counterattack")
+            run(gm)
+            widget(gm, "selectbox", "Когда срабатывает").set_value("attack_attempt")
+            widget(gm, "selectbox", "Роль владельца в событии").set_value("target")
+            widget(gm, "multiselect", "Цели способности").set_value(["source"])
+            widget(gm, "number_input", "Величина эффекта").set_value(20.)
+            click(gm, "Сохранить способность")
+            state, rev = load_current_state(save)
+            reaction, = set(state[a.COMPONENT]["abilities"])-{active, clone}
+
+            # A stale definition form must not overwrite an intervening revision.
+            widget(gm, "text_area", "Описание способности").set_value("Из другой ревизии")
+            state["combat_log"].append("Изменение в другой сессии")
+            write_state(save, state, rev, e.migrate_save)
+            before = save.read_bytes()
+            click(gm, "Сохранить способность")
+            self.assertTrue(any("Кампания изменилась" in row.value for row in gm.error))
+            self.assertEqual(save.read_bytes(), before)
+            self.assertEqual(widget(gm, "text_area", "Описание способности").value, "Из другой ревизии")
+            click(gm, "Обновить игру")
+            click(gm, "Перезагрузить форму")
+            section(gm, "Назначения")
+            widget(gm, "selectbox", "Способность для назначения").set_value(active)
+            widget(gm, "selectbox", "Персонаж").set_value(COMPANION_ID)
+            run(gm)
+            widget(gm, "multiselect", "Кому назначить").set_value([COMPANION_ID, HERO_ID])
+            run(gm)
+            click(gm, "Назначить выбранным")
+            widget(gm, "selectbox", "Способность для назначения").set_value(reaction)
+            run(gm)
+            widget(gm, "multiselect", "Кому назначить").set_value([COMPANION_ID])
+            run(gm)
+            click(gm, "Назначить выбранным")
+            click(gm, "Назначить ресурс")
+            widget(gm, "number_input", "Текущий запас").set_value(2)
+            with patch.object(r, "emit", wraps=r.emit) as events:
+                click(gm, "Скорректировать без событий")
+            events.assert_not_called()
+            widget(gm, "number_input", "Игровое изменение запаса").set_value(1)
+            run(gm)
+            with patch.object(r, "emit", wraps=r.emit) as events:
+                click(gm, "Применить игровое изменение")
+            self.assertEqual([event.args[1] for event in events.call_args_list], ["resource_restored"])
+            self.assertEqual(events.call_args.kwargs["origin"], "manual")
+
+            gm.radio(key="page").set_value("Бой")
+            run(gm)
+            gm.button(key="battle_start").click()
+            run(gm)
+            player = client("Игрок · Шеогарат", "old-test")
+            self.assertNotIn("Способности", player.radio(key="player_section").options)
+            player.radio(key="player_section").set_value("Мои способности")
+            run(player)
+            self.assertFalse(any("Раздел конструктора" == row.label for row in player.radio))
+            state, rev = load_current_state(save)
+            with self.assertRaises(ValueError):
+                a.write_ability_operation(save, PLAYER, rev, a.assign_resource, HERO_ID, resource)
+            with self.assertRaises(ValueError):
+                r.activate_saved(save, PLAYER, rev, HERO_ID, active)
+            self.assertEqual(load_current_state(save)[1], rev)
+            click(player, "Активировать · Горячая защита")
+            spent, rev = load_current_state(save)
+            owner = e.participant(spent, "ally")
+            self.assertEqual(owner[a.OWNER_STATE]["resources"][resource]["current"], 2)
+            self.assertEqual(owner[a.OWNER_STATE]["abilities"][active]["cooldown_left"], 2)
+            self.assertEqual(len(owner[r.TIMED]), 2)
+            self.assertTrue(widget(player, "button", "Активировать · Горячая защита").disabled)
+
+            player.radio(key="player_section").set_value("Бой")
+            run(player)
+            click(player, "Конец моего хода")
+            click(gm, "Обновить игру")
+            widget(gm, "selectbox", "Цель действия").set_value("ally")
+            run(gm)
+            with patch.object(e.random, "random", return_value=.99):
+                click(gm, "Применить действие")
+            result, _ = load_current_state(save)
+            self.assertEqual(e.participant(result, "enemy:1")["hp"], 180)
+            self.assertEqual(e.participant(result, "ally")[a.OWNER_STATE]["abilities"][reaction]["uses"]["combat"], 1)
+            cold = client("Игрок · Шеогарат", "old-test")
+            cold.radio(key="player_section").set_value("Мои способности")
+            run(cold)
+            self.assertTrue(any("Жар · 2/5" in row.value for row in cold.markdown))
+            self.assertTrue(widget(cold, "button", "Активировать · Горячая защита").disabled)
+
+
 if __name__ == "__main__":
     main()

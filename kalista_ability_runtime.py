@@ -153,7 +153,7 @@ def _amount(actor, assigned, effect):
                          override=assigned["overrides"].get(effect["id"]))
 
 
-def _resource(data, token, key, delta, *, clamp=False):
+def _resource(data, token, key, delta, *, clamp=False, origin="ability"):
     actor = e.participant(data, token)
     record = actor.get(OWNER_STATE, {}).get("resources", {}).get(key)
     if record is None:
@@ -166,7 +166,7 @@ def _resource(data, token, key, delta, *, clamp=False):
     if not 0 <= after <= maximum:
         raise ValueError(f"Запас {key} вне допустимых границ")
     record["current"] = after
-    resource_change(data, token, key, before, after, origin="ability")
+    resource_change(data, token, key, before, after, origin=origin)
 
 
 def resource_change(data, token, key, before, after, *, origin="system"):
@@ -655,8 +655,7 @@ def notify_change(data, token, before_hp, before_mana, *, rest=False, origin="sy
         e.refresh_turn_order(data)
 
 
-@atomic
-def activate(data, identity, character_id, ability_id, *, target=None):
+def _activation(data, identity, character_id, ability_id, target):
     bindings = character_bindings(data)
     if not isinstance(identity, Identity) or (identity.role == "gm" and identity.controller_id != "gm"):
         raise ValueError("Требуется авторизованный контроллер")
@@ -670,8 +669,51 @@ def activate(data, identity, character_id, ability_id, *, target=None):
     e.check_action_limit(data, owner)
     if data["combat_active"] and (not e.get_current_actor(data) or e.actor_token(e.get_current_actor(data)) != owner):
         raise ValueError("Сейчас ход другого участника")
-    if not _run(data, owner, ability_id, definition,
-                dict(trigger="manual", origin="manual", source=owner, target=target, selected=target), manual=True):
+    actor = e.participant(data, owner)
+    state = actor[OWNER_STATE]
+    entry = state["abilities"][ability_id]
+    if not _alive(actor):
+        raise ValueError("У персонажа 0 HP")
+    if not entry["enabled"] or not definition["enabled"]:
+        raise ValueError("Способность отключена")
+    if entry["cooldown_left"]:
+        raise ValueError("Способность на перезарядке")
+    if definition["charges"] and not entry["charges_left"]:
+        raise ValueError("Закончились заряды")
+    if any(entry["uses"][key] >= cap for key, cap in definition["limits"].items()):
+        raise ValueError("Достигнут лимит применений")
+    if any(state["resources"].get(key, {}).get("current", 0) < cost
+           for key, cost in definition["costs"].items()):
+        raise ValueError("Не хватает ресурса")
+    event = dict(trigger="manual", origin="manual", source=owner, target=target, selected=target)
+    if not _condition(data, definition["conditions"], owner, event):
+        raise ValueError("Условия активации не выполнены")
+    for effect, targets, _ in _effects(data, owner, ability_id, definition, event, manual=True):
+        if effect["kind"] in MODIFIERS:
+            _supported_modifier(effect)
+        if effect["kind"] == "resource_change":
+            for token in targets:
+                balances = e.participant(data, token).get(OWNER_STATE, {}).get("resources", {})
+                if effect["resource"] not in balances:
+                    raise ValueError("Ресурс эффекта не назначен цели")
+    if not definition["chance"]:
+        raise ValueError("Вероятность срабатывания равна 0%")
+    return owner, definition, event
+
+
+def activation_problem(data, identity, character_id, ability_id, *, target=None):
+    """Explain the current blocking rule without rolling or changing state."""
+    try:
+        _activation(data, identity, character_id, ability_id, target)
+    except ValueError as exc:
+        return str(exc)
+    return None
+
+
+@atomic
+def activate(data, identity, character_id, ability_id, *, target=None):
+    owner, definition, event = _activation(data, identity, character_id, ability_id, target)
+    if not _run(data, owner, ability_id, definition, event, manual=True):
         return False
     emit(data, "manual", origin="manual", source=owner, target=target, ability_id=ability_id)
     actor = e.participant(data, owner)
@@ -693,6 +735,37 @@ def activate_saved(path, identity, expected_revision, character_id, ability_id, 
     if not activate(data, identity, character_id, ability_id, target=target):
         return False, revision
     return True, write_state(path, data, revision, e.migrate_save)
+
+
+@atomic
+def _gm_resource_change(data, identity, character_id, resource, delta):
+    if not isinstance(identity, Identity) or (identity.role, identity.controller_id) != ("gm", "gm"):
+        raise ValueError("Изменение ресурса доступно ведущему")
+    if type(delta) is not int or not delta:
+        raise ValueError("Задайте ненулевое целое изменение")
+    require_character(data, identity, character_id)
+    owner = next(token for token, ident in character_bindings(data).items() if ident == character_id)
+    _resource(data, owner, resource, delta, origin="manual")
+    if data["combat_active"]:
+        e.refresh_turn_order(data)
+    actor = e.participant(data, owner)
+    name = data[COMPONENT]["resources"][resource]["name"]
+    stamp = datetime.now().strftime("%H:%M:%S")
+    data["combat_log"].insert(0, f"[{stamp}] Ведущий · {actor['name']}: {name} {delta:+d}")
+    del data["combat_log"][80:]
+
+
+def change_resource_saved(path, identity, expected_revision, character_id, resource, delta):
+    from kalista_storage import StaleState, read_state, write_state
+
+    saved, revision = read_state(path)
+    if revision != expected_revision:
+        raise StaleState("Кампания изменилась")
+    if saved is None:
+        raise ValueError("Кампания не найдена")
+    data = e.migrate_save(saved)
+    _gm_resource_change(data, identity, character_id, resource, delta)
+    return write_state(path, data, revision, e.migrate_save)
 
 
 # Engine entry points import the decorators above while the engine is initialized.

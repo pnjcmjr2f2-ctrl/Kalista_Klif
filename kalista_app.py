@@ -35,6 +35,8 @@ from kalista_storage import (
 )
 from kalista_engine import short_rest_kalista, spell_attack_preview
 import kalista_ability_runtime as ability_runtime
+import kalista_ability_ui as ability_ui
+from kalista_abilities import OWNER_STATE, write_ability_operation
 from kalista_engine import (
     CURRENT_SCHEMA_VERSION, DAMAGE_TYPES, DEFAULT, EFFECT_KINDS, ELEMENTS, MAX_LEVEL,
     RARITIES, action_amount, action_template, activate_pepel, activate_scene, activate_shadow_invisibility,
@@ -88,8 +90,10 @@ def has_pending_changes():
 
 def clear_campaign_state():
     for key in list(st.session_state):
-        if key not in ('_role', SESSION_IDENTITY, '_scenario_drafts'):
-            del st.session_state[key]
+        if key in ('_role', SESSION_IDENTITY, '_scenario_drafts', ability_ui.EDITOR_VALUES) or (
+                str(key).startswith(ability_ui.EDIT_PREFIX) and str(key).endswith((':revision', ':id'))):
+            continue
+        del st.session_state[key]
 
 
 def sync_campaign():
@@ -2059,6 +2063,10 @@ def render_player():
     character_id = controlled[token]
     require_character(data, identity, character_id)
     combatant = participant(data, token)
+    if section == "Мои способности":
+        st.subheader(combatant["name"] + " · способности")
+        ability_ui.render_sheet(data, identity, character_id, token, campaign_id, revision, campaign_write)
+        return
     profile = combatant.get("sheet_profile")
     if section != "Бой":
         st.markdown("<div class='main-title'>" + escape(combatant["name"]) + "</div>", unsafe_allow_html=True)
@@ -2076,6 +2084,9 @@ def render_player():
             render_campaign_sheet(section, data, character_id=character_id)
         return
     if section == "Бой":
+        if combatant.get(OWNER_STATE) or combatant.get(ability_runtime.TIMED):
+            with st.expander("Мои способности и ресурсы"):
+                ability_ui.render_sheet(data, identity, character_id, token, campaign_id, revision, campaign_write)
         actor=get_current_actor(data) if data['combat_active'] else None
         used=sum(x['source']==token and x.get('counts',True) for x in data.get('turn_actions',[]))
         with st.container(key='player_battle_hud'):
@@ -2149,7 +2160,7 @@ if role == 'player':
     if st.session_state.get('player_section')=='Действия':st.session_state['player_section']='Бой'
     with st.sidebar:
         render_sidebar_title()
-        st.radio('Меню персонажа',PLAYER_SECTIONS,key='player_section',label_visibility='collapsed')
+        st.radio('Меню персонажа',(*PLAYER_SECTIONS, 'Мои способности'),key='player_section',label_visibility='collapsed')
         st.toggle('Режим редактирования',key='_edit_mode',help='Показывает поля настройки персонажа. Игровые действия доступны и без него.')
         st.divider()
         if st.button('Выйти', key='player_logout'):
@@ -2207,7 +2218,7 @@ with st.sidebar:
         st.session_state.clear();st.rerun()
     # Действия игрока применяются напрямую; очередь согласования больше не используется.
     st.toggle('Режим редактирования',key='_edit_mode',help='Показывает настройки персонажей, сцен и правил.')
-    page=st.radio("Меню",["Обзор","Бой","Отряд","Экипировка","Характеристики","Инвентарь","Заклинания","Квесты","Ведущий","Кубики","Биография","Сценарий","Управление кампаниями"],label_visibility="collapsed", key="page")
+    page=st.radio("Меню",["Обзор","Бой","Отряд","Экипировка","Характеристики","Инвентарь","Заклинания","Квесты","Ведущий","Кубики","Биография","Сценарий","Способности","Управление кампаниями"],label_visibility="collapsed", key="page")
     st.divider()
     if editing() and page != "Управление кампаниями":
         if st.button("💾 Сохранить",use_container_width=True):
@@ -2237,6 +2248,29 @@ with st.sidebar:
 
 if page == 'Управление кампаниями':
     render_campaign_management(data)
+    st.stop()
+
+
+if page == "Способности":
+    def commit_ability_change(writer, revision, *args, **kwargs):
+        if has_pending_changes():
+            raise ValueError("Сначала сохраните или отмените незавершённые изменения кампании")
+        result = campaign_write(writer, session_identity(st.session_state), revision, *args, **kwargs)
+        latest = load()
+        recalc(latest)
+        st.session_state["data"] = latest
+        st.session_state["_committed_data"] = deepcopy(latest)
+        return result
+
+    def commit_ability(revision, operation, *args, **kwargs):
+        result, _ = commit_ability_change(write_ability_operation, revision, operation, *args, **kwargs)
+        return result
+
+    def commit_resource_event(revision, operation, *args):
+        commit_ability_change(operation, revision, *args)
+
+    ability_ui.render_gm(data, session_identity(st.session_state), st.session_state["_active_campaign"].campaign_id,
+                         st.session_state["_save_revision"], commit_ability, commit_resource_event)
     st.stop()
 
 

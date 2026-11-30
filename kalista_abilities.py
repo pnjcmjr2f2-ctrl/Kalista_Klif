@@ -540,6 +540,17 @@ def assign_ability(data, identity, character_id, ability_id, *, campaign_id=None
     _edit(data, identity, assign, character_id, campaign_id=campaign_id)
 
 
+def assign_abilities(data, identity, character_ids, ability_id, *, campaign_id=None):
+    """Assign one definition to a selection atomically using the existing owner operation."""
+    _gm(identity)
+    if not character_ids or len(set(character_ids)) != len(character_ids):
+        raise ValueError("Выберите разных персонажей")
+    candidate = deepcopy(data)
+    for character_id in character_ids:
+        assign_ability(candidate, identity, character_id, ability_id, campaign_id=campaign_id)
+    data.update(candidate)
+
+
 def _assigned(owner, collection, ident):
     _reference(ident, owner[collection], "Назначение персонажа")
     return owner[collection][ident]
@@ -638,18 +649,20 @@ def preview_ability(data, identity, ability_id, level, *, character_id=None, cam
 
 def write_ability_operation(path, identity, expected_revision, operation, *args, **kwargs):
     """Persist a GM operation on a fresh working copy with the standard revision check."""
-    from kalista_engine import migrate_save
+    from kalista_engine import DEFAULT, migrate_save, recalc
     from kalista_storage import StaleState, read_state, write_state
 
     _gm(identity)
     if operation not in (put_ability, copy_ability, put_resource, assign_ability, revoke_ability,
-                         configure_ability, assign_resource, set_resource, gain_resource, spend_resource):
+                         configure_ability, assign_resource, set_resource, gain_resource, spend_resource, assign_abilities):
         raise ValueError("Неизвестная операция со способностями")
     saved, revision = read_state(path)
     if revision != expected_revision:
         raise StaleState("Кампания изменилась")
-    if saved is None:
+    if saved is None and operation not in (put_ability, put_resource):
         raise ValueError("Кампания не найдена")
-    data = migrate_save(saved)
+    data = migrate_save(DEFAULT if saved is None else saved)
+    if saved is None:
+        recalc(data)
     result = operation(data, identity, *args, **kwargs)
     return result, write_state(path, data, expected_revision, migrate_save)
