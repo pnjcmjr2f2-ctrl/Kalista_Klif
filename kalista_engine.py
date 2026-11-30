@@ -133,13 +133,15 @@ def total_stat(d, n):
     return d["base_stats"].get(n,0) + d["equip_bonuses"].get(n,0)
 
 
-def recalc_equip(d):
+def recalc_equip(d, *, data=None):
     eq = d.get("equipment", {})
     b = {k:0 for k in ["Сила","Выносливость","Ловкость","Мудрость","Интеллект","Харизма","Дух"]}
     arm = atk = 0
     item_power=0
     resists = {e:0 for e in ELEMENTS}
     for original in eq.values():
+        if "custom_item" in original:
+            continue
         ensure_growth(original,"player",d["level"],True)
         it=effective_item(original,True,d["level"])
         b["Интеллект"] += it.get("int",0)
@@ -155,6 +157,17 @@ def recalc_equip(d):
         resists["Воздух"] += it.get("air",0)
         resists["Свет"] += it.get("light",0)
     b["Выносливость"] = 25
+    if any("custom_item" in row for row in eq.values()):
+        from kalista_items import hero_equipment_bonuses
+
+        for bonuses in hero_equipment_bonuses(d, data):
+            for key in b.keys() & bonuses.keys():
+                b[key] += bonuses[key]
+            arm += bonuses.get("Броня", 0)
+            atk += bonuses.get("Атака", 0)
+            item_power += bonuses.get("Сила заклинаний", 0)
+            for element in resists.keys() & bonuses.keys():
+                resists[element] += bonuses[element]
     for key, value in d.get("stat_adjustments", {}).items():
         b[key] = b.get(key, 0) + value
     d["equip_spell_power"] = item_power
@@ -166,11 +179,12 @@ def recalc_equip(d):
     d["resists"] = {e: max(0, min(95, base_r[e] + resists[e] + d.get("resist_adjustments", {}).get(e, 0))) for e in ELEMENTS}
 
 
-def recalc_kalista(character):
+def recalc_kalista(character, *, data=None):
     """Update Kalista’s personal progression, gear and derived stats in place."""
     if character.get("xp_curve_version")==1:advance_levels(character)
-    if "equipment" in character: recalc_equip(character)
-    for item in character.get("equipment_reserve",[]):ensure_growth(item,"player",character["level"],True)
+    if "equipment" in character: recalc_equip(character, data=data)
+    for item in character.get("equipment_reserve", []):
+        ensure_growth(item, "player", character["level"], root="custom_item" not in item)
     intel=total_stat(character,"Интеллект"); wis=total_stat(character,"Мудрость"); cha=total_stat(character,"Харизма")
     spi=total_stat(character,"Дух"); end=total_stat(character,"Выносливость"); agi=total_stat(character,"Ловкость")
     character["mana_max"]=intel*10
@@ -190,7 +204,7 @@ def recalc_kalista(character):
 def recalc(d):
     is_campaign = "enemies" in d
     caster = participant(d, "player") if is_campaign else d
-    recalc_kalista(caster)
+    recalc_kalista(caster, data=d if is_campaign else None)
     if is_campaign and "spells" in caster:
         from kalista_skills import initialize
         initialize(d)

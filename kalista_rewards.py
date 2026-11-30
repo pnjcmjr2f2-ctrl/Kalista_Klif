@@ -55,7 +55,7 @@ def settle_rewards(data):
         if character['level']>=MAX_LEVEL:amount=0
         before=character['level'];character['xp']+=amount;gained=advance_levels(character)
         if token == 'player':
-            recalc_kalista(target)
+            recalc_kalista(target, data=data)
             initialize(data)
         else:
             recalc_player(target, owner=equipment_owner(data, token), data=data)

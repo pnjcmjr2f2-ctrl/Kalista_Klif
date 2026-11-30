@@ -4,7 +4,7 @@ from uuid import uuid4
 
 import kalista_abilities as abilities
 from kalista_auth import require_character
-from kalista_characters import character_bindings, equipment_owner, get_mutable_character
+from kalista_characters import HERO_ID, character_bindings, equipment_owner, get_mutable_character
 from kalista_player_model import BONUSES, EQUIPMENT_SLOTS, ITEM_TYPES, STATS, recalc_player
 from kalista_progression import MAX_LEVEL, xp_needed
 from kalista_rarity import validate_rarity
@@ -25,16 +25,75 @@ def _abilities(data):
     return data.get(abilities.COMPONENT, {"abilities": {}, "resources": {}})
 
 
+HERO_BONUSES = frozenset(BONUSES) - {"Критический урон", "Шанс крита"}
+
+
+def _hero(actor):
+    return "equipment" in actor and "hp_current" in actor
+
+
 def _level(actor):
-    return actor["sheet_profile"]["level"]
+    return (actor.get("sheet_profile") or actor)["level"]
+
+
+def _rows(actor, collection):
+    if _hero(actor):
+        if collection == "equipment":
+            return [*actor["equipment"].values(), *actor.get("equipment_reserve", ())]
+        return actor["inventory"]
+    return (actor.get("sheet_profile") or {}).get(collection, ())
 
 
 def _sheet(data, character_id, campaign_id=None):
     actor = get_mutable_character(data, character_id, state_campaign_id=campaign_id,
                                   active_campaign_id=campaign_id)
-    if not actor.get("sheet_profile"):
-        raise ValueError("Для пользовательских предметов нужен стандартный лист персонажа")
+    if not actor.get("sheet_profile") and character_id != HERO_ID:
+        raise ValueError("Для пользовательских предметов нужен лист персонажа")
     return actor
+
+
+def hero_slot(actor, slot):
+    mapped = "Оружие 1 (посох)" if slot == "Оружие 1" else slot
+    if mapped not in actor["equipment"]:
+        raise ValueError(f"Калиста не поддерживает ячейку «{slot}»")
+    return mapped
+
+
+def _hero_compatible(actor, item):
+    spec = item[INSTANCE]["snapshot"]
+    if spec["slot"]:
+        hero_slot(actor, spec["slot"])
+    _hero_stats(spec["bonuses"])
+
+
+def _hero_stats(values):
+    unsupported = values.keys() - HERO_BONUSES
+    if unsupported:
+        raise ValueError("Калиста не поддерживает бонусы: " + ", ".join(sorted(unsupported)))
+
+
+def _add_instance(actor, item, owner):
+    if _hero(actor):
+        _hero_compatible(actor, item)
+        if "slot" in item:
+            from kalista_growth import ensure_growth
+
+            ensure_growth(item, owner, _level(actor))
+            actor.setdefault("equipment_reserve", []).append(item)
+        else:
+            actor["inventory"].append(item)
+    else:
+        actor["sheet_profile"]["equipment" if "slot" in item else "inventory"].append(item)
+
+
+def _refresh(data, actor, token):
+    if _hero(actor):
+        from kalista_engine import recalc
+
+        sync_equipment(data, token)
+        recalc(data)
+    else:
+        recalc_player(actor, owner=equipment_owner(data, token), data=data)
 
 
 def _outside(data):
@@ -142,11 +201,10 @@ def instance_bonuses(item, effective_bonuses, level):
 
 
 def _equipped(actor):
-    profile = actor.get("sheet_profile")
-    if profile:
-        for item in profile["equipment"]:
-            if INSTANCE in item and item["equipped"] and profile["level"] >= item[INSTANCE]["snapshot"]["min_level"]:
-                yield item
+    rows = actor["equipment"].values() if _hero(actor) else _rows(actor, "equipment")
+    for item in rows:
+        if INSTANCE in item and item["equipped"] and _level(actor) >= item[INSTANCE]["snapshot"]["min_level"]:
+            yield item
 
 
 def _tiers(data, actor):
@@ -163,6 +221,19 @@ def set_bonuses(data, actor):
         yield _scale(tier["bonuses"], tier["scaling"], _level(actor), {})
 
 
+def hero_equipment_bonuses(actor, data):
+    from kalista_growth import effective_item, ensure_growth
+
+    for item in _equipped(actor):
+        level = _level(actor)
+        ensure_growth(item, "player", level)
+        yield instance_bonuses(item, effective_item(item, level=level)["bonuses"], level)
+    if data is not None:
+        for bonuses in set_bonuses(data, actor):
+            _hero_stats(bonuses)
+            yield bonuses
+
+
 def _active_bundles(data, actor):
     for item in _equipped(actor):
         yield item[INSTANCE]["snapshot"]
@@ -177,11 +248,10 @@ def resource_available(data, actor, key):
 
 def ability_sources(data, actor, *, inactive=False):
     """Yield (source, definition, state) for equipment and set thresholds."""
-    profile = actor.get("sheet_profile")
-    if not profile or CATALOG not in data:
+    if CATALOG not in data:
         return
-    items = profile["equipment"] if inactive else _equipped(actor)
-    for item in sorted(items, key=lambda row: row["id"]):
+    items = _rows(actor, "equipment") if inactive else _equipped(actor)
+    for item in sorted((row for row in items if INSTANCE in row), key=lambda row: row["id"]):
         if INSTANCE in item:
             for ident, state in item[INSTANCE]["states"].items():
                 yield f"item:{item['id']}", ident, state
@@ -244,9 +314,8 @@ def _validate_states(data, states):
 def validate_items(data):
     if CATALOG not in data:
         for actor in data["characters"].values():
-            profile = actor.get("sheet_profile") or {}
             if (SETS in actor or DORMANT in actor or any(INSTANCE in row
-                for key in ("equipment", "inventory") for row in profile.get(key, ()))):
+                for key in ("equipment", "inventory") for row in _rows(actor, key))):
                 raise ValueError("Отсутствует каталог пользовательских предметов")
         return
     catalog = data[CATALOG]
@@ -258,16 +327,23 @@ def validate_items(data):
         _set(data, row)
     ids = set()
     for actor in data["characters"].values():
-        profile = actor.get("sheet_profile")
-        if not profile:
+        if not actor.get("sheet_profile") and not _hero(actor):
             if SETS in actor or DORMANT in actor:
                 raise ValueError("Свойства предметов требуют стандартного листа")
             continue
-        for key, rows in (("equipment", profile["equipment"]), ("inventory", profile["inventory"])):
+        if _hero(actor):
+            for slot, row in actor["equipment"].items():
+                if INSTANCE in row and (not row["equipped"] or hero_slot(actor, row["slot"]) != slot):
+                    raise ValueError("Пользовательский предмет Калисты находится не в своей ячейке")
+            if any(row.get("equipped") for row in actor.get("equipment_reserve", ()) if INSTANCE in row):
+                raise ValueError("Предмет в резерве Калисты помечен надетым")
+        for key in ("equipment", "inventory"):
+            rows = _rows(actor, key)
             worn = [item.get("slot") for item in rows if item.get("equipped")]
             for item in rows:
                 if INSTANCE not in item:
                     continue
+                abilities._id(item.get("id"), "ID экземпляра предмета")
                 if item["id"] in ids:
                     raise ValueError("Повторяется ID экземпляра предмета")
                 ids.add(item["id"])
@@ -277,6 +353,8 @@ def validate_items(data):
                 abilities._reference(meta["template"], catalog["templates"], "Шаблон экземпляра")
                 spec = meta["snapshot"]
                 _template(data, spec)
+                if _hero(actor):
+                    _hero_compatible(actor, item)
                 if bool(spec["slot"]) != (key == "equipment") or (spec["slot"] and item["slot"] != spec["slot"]):
                     raise ValueError("Экземпляр находится вне своей ячейки")
                 if key == "equipment" and item["equipped"] and worn.count(item["slot"]) != 1:
@@ -305,6 +383,8 @@ def validate_items(data):
         for row in _active_bundles(data, actor):
             _refs(row["resources"], balances, "Активные ресурсы экипировки")
         for source, tier in _tiers(data, actor):
+            if _hero(actor):
+                _hero_stats(tier["bonuses"])
             if set(tier["abilities"]) - actor.get(SETS, {}).get(source, {}).keys():
                 raise ValueError("Отсутствует состояние активного комплекта")
 
@@ -352,8 +432,8 @@ def put_set(data, identity, record, *, set_id=None, update=False):
     sets[ident] = deepcopy(record)
     for token, character_id in character_bindings(candidate).items():
         actor = candidate["characters"][character_id]
-        if actor.get("sheet_profile"):
-            recalc_player(actor, owner=equipment_owner(candidate, token), data=candidate)
+        if actor.get("sheet_profile") or _hero(actor):
+            _refresh(candidate, actor, token)
     _publish(data, candidate)
     return ident
 
@@ -390,6 +470,8 @@ def grant_items(data, identity, character_ids, quantities):
     candidate = deepcopy(data)
     for character_id in character_ids:
         actor = _sheet(candidate, character_id)
+        token = next(token for token, key in character_bindings(candidate).items() if key == character_id)
+        owner = equipment_owner(candidate, token)
         for template, quantity in quantities.items():
             abilities._integer(quantity, "Количество", 1, 100)
             records = _catalog(candidate)["templates"]
@@ -397,7 +479,7 @@ def grant_items(data, identity, character_ids, quantities):
             stackable = records[template]["stackable"]
             for _ in range(1 if stackable else quantity):
                 item = create_instance(candidate, identity, template, quantity=quantity if stackable else 1)
-                actor["sheet_profile"]["equipment" if "slot" in item else "inventory"].append(item)
+                _add_instance(actor, item, owner)
     _publish(data, candidate)
 
 
@@ -409,14 +491,15 @@ def grant_instance(data, identity, character_id, instance, *, campaign_id=None):
     result = deepcopy(instance)
     candidate = deepcopy(data)
     actor = _sheet(candidate, character_id, campaign_id)
-    actor["sheet_profile"]["equipment" if "slot" in result else "inventory"].append(result)
+    token = next(token for token, key in character_bindings(candidate).items() if key == character_id)
+    _add_instance(actor, result, equipment_owner(candidate, token))
     _publish(data, candidate)
     return result["id"]
 
 
 def _find(actor, item_id, collection):
-    for item in actor["sheet_profile"][collection]:
-        if item["id"] == item_id and INSTANCE in item:
+    for item in _rows(actor, collection):
+        if item.get("id") == item_id and INSTANCE in item:
             return item
     raise ValueError("Экземпляр предмета не найден")
 
@@ -438,7 +521,7 @@ def merge_stacks(data, identity, character_id, first_id, second_id, *, campaign_
             or meta["states"] != _state(candidate, _use_ids(meta["snapshot"]))):
         raise ValueError("Складывать можно только одинаковые неиспользованные стопки")
     first["qty"] += second["qty"]
-    actor["sheet_profile"]["inventory"].remove(second)
+    _rows(actor, "inventory").remove(second)
     _publish(data, candidate)
     return first_id
 
@@ -452,13 +535,18 @@ def equip_item(data, identity, character_id, item_id, *, equipped=True, campaign
     item = _find(actor, item_id, "equipment")
     if equipped and _level(actor) < item[INSTANCE]["snapshot"]["min_level"]:
         raise ValueError("Уровень ниже требования предмета")
-    if equipped:
-        for other in actor["sheet_profile"]["equipment"]:
-            if other["slot"] == item["slot"]:
-                other["equipped"] = False
-    item["equipped"] = equipped
+    if _hero(actor):
+        from kalista_loot import move_root_gear
+
+        move_root_gear(actor, item, hero_slot(actor, item["slot"]), equipped)
+    else:
+        if equipped:
+            for other in actor["sheet_profile"]["equipment"]:
+                if other["slot"] == item["slot"]:
+                    other["equipped"] = False
+        item["equipped"] = equipped
     token = next(token for token, key in character_bindings(candidate).items() if key == character_id)
-    recalc_player(actor, owner=equipment_owner(candidate, token), data=candidate)
+    _refresh(candidate, actor, token)
     _publish(data, candidate)
 
 
@@ -468,8 +556,8 @@ def configure_instance(data, identity, character_id, item_id, *, overrides=None,
     _outside(data)
     candidate = deepcopy(data)
     actor = _sheet(candidate, character_id, campaign_id)
-    item = next((row for key in ("equipment", "inventory") for row in actor["sheet_profile"][key]
-                 if row["id"] == item_id and INSTANCE in row), None)
+    item = next((row for key in ("equipment", "inventory") for row in _rows(actor, key)
+                 if row.get("id") == item_id and INSTANCE in row), None)
     if item is None:
         raise ValueError("Экземпляр предмета не найден")
     meta = item[INSTANCE]
@@ -485,7 +573,7 @@ def configure_instance(data, identity, character_id, item_id, *, overrides=None,
     if name is not None:
         item["name"] = name
     token = next(token for token, key in character_bindings(candidate).items() if key == character_id)
-    recalc_player(actor, owner=equipment_owner(candidate, token), data=candidate)
+    _refresh(candidate, actor, token)
     _publish(data, candidate)
 
 
@@ -536,12 +624,10 @@ def write_item_operation(path, identity, expected_revision, operation, *args, **
 
 
 def consumable_sources(actor):
-    profile = actor.get("sheet_profile")
-    if profile:
-        for item in profile["inventory"]:
-            if INSTANCE in item:
-                for ident, state in item[INSTANCE]["states"].items():
-                    yield f"consume:{item['id']}", ident, state
+    for item in _rows(actor, "inventory"):
+        if INSTANCE in item:
+            for ident, state in item[INSTANCE]["states"].items():
+                yield f"consume:{item['id']}", ident, state
 
 
 def _controller(data, identity, character_id):

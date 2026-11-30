@@ -2019,6 +2019,54 @@ def render_backups():
         else:st.caption('Снимков пока нет')
 
 
+def render_kalista_items(data, identity, revision, *, page):
+    from kalista_item_ui import describe_instance, render_consumable, show_sets
+    from kalista_items import INSTANCE, equip_item, use_item as use_catalog_item, write_item_operation
+
+    caster = participant(data, "player")
+    campaign = st.session_state["_active_campaign"].campaign_id
+
+    def apply(operation, *args, **kwargs):
+        try:
+            if identity.role == "gm" and has_pending_changes():
+                raise ValueError("Сначала сохраните или отмените незавершённые изменения кампании")
+            result, _ = campaign_write(write_item_operation, identity, revision, operation, HERO_ID, *args, **kwargs)
+        except (ValueError, OSError) as exc:
+            st.error(str(exc))
+        else:
+            if operation is use_catalog_item and not result:
+                st.info("Свойство предмета не сработало. Предмет сохранён.")
+            else:
+                if identity.role == "gm":
+                    latest = load()
+                    st.session_state["data"] = latest
+                    st.session_state["_committed_data"] = deepcopy(latest)
+                st.rerun()
+
+    if page == "Экипировка":
+        show_sets(data, caster)
+        for worn, rows in ((True, caster["equipment"].values()), (False, caster.get("equipment_reserve", ()))):
+            for item in rows:
+                if INSTANCE not in item:
+                    continue
+                with st.container(border=True):
+                    st.write(f"{item['name']} · {item['slot']} · {'Надето' if worn else 'Резерв'}")
+                    describe_instance(data, item, caster["level"])
+                    if st.button("Снять" if worn else "Надеть", key=f"hero-item:{campaign}:{revision}:{item['id']}",
+                                 disabled=data["combat_active"] or (not worn and
+                                     caster["level"] < item[INSTANCE]["snapshot"]["min_level"])):
+                        apply(equip_item, item["id"], equipped=not worn)
+    else:
+        for item in caster["inventory"]:
+            if INSTANCE in item:
+                with st.container(border=True):
+                    st.write(f"{item['name']} × {item['qty']}")
+                    if item["desc"]:
+                        st.caption(item["desc"])
+                    render_consumable(data, identity, HERO_ID, item, f"hero-use:{campaign}:{revision}:{item['id']}",
+                                      lambda ident, target: apply(use_catalog_item, ident, target=target))
+
+
 @st.fragment(run_every='3s')
 def render_player():
     sync_campaign()
@@ -2074,6 +2122,10 @@ def render_player():
         ability_ui.render_sheet(data, identity, character_id, token, campaign_id, revision, campaign_write)
         return
     profile = combatant.get("sheet_profile")
+    if character_id == HERO_ID and section in {"Снаряжение", "Инвентарь"}:
+        render_kalista_items(data, identity, revision,
+                             page="Экипировка" if section == "Снаряжение" else section)
+        return
     if section != "Бой":
         st.markdown("<div class='main-title'>" + escape(combatant["name"]) + "</div>", unsafe_allow_html=True)
         st.caption("Игрок · " + (profile["race"] + " · " + profile["class"] if profile else "Союзник"))
@@ -2331,6 +2383,13 @@ if page=='Заклинания':
     from kalista_skills import render as render_skill_progress
     with campaign_operation() as path:
         render_skill_progress(data, 'player', path)
+if page in {"Экипировка", "Инвентарь"} and "custom_items" in data:
+    render_kalista_items(data, session_identity(st.session_state), st.session_state["_save_revision"], page=page)
+if page in {"Экипировка", "Бой"} and "custom_items" in data and next(ability_runtime._sources(data, participant(data, "player")), None):
+    with st.expander("Свойства экипировки Калисты"):
+        ability_ui.render_sheet(data, session_identity(st.session_state), HERO_ID, "player",
+                                st.session_state["_active_campaign"].campaign_id,
+                                st.session_state["_save_revision"], campaign_write)
 if gm_view(page,data,apply_view_item,apply_view_special,apply_view_equip,persist_and_rerun):st.stop()
 
 # ===================== ОБЗОР =====================
@@ -2400,6 +2459,8 @@ elif page=="Ведущий":
 elif page=="Экипировка":
     with st.expander("Резерв"):
         for item in caster.get("equipment_reserve",[]):
+            if "custom_item" in item:
+                continue
             st.write(item["name"]+" · "+rarity_label(item))
             st.caption(item.get("description",""))
             from kalista_view import show_comparison
@@ -2407,6 +2468,8 @@ elif page=="Экипировка":
             if st.button("Надеть",key="edit_root_equip_"+item["id"]):apply_view_equip(item["id"])
     st.markdown("<div class='main-title' style='font-size:1.6rem'>Экипировка</div>", unsafe_allow_html=True)
     for slot,it in caster["equipment"].items():
+        if "custom_item" in it:
+            continue
         with st.expander(f"{rarity_label(it).split()[0] if it.get('name') else '▫️'} {slot.replace(' (посох)','')}: {it.get('name') or '—'}"):
             from kalista_view import gear_summary
             gear_summary(it,root=True)
@@ -2430,7 +2493,7 @@ elif page=="Экипировка":
                 it["air"]=c3[1].number_input("Воздух (%)",0,value=int(it.get("air",0)),key=f"ai{slot}")
                 it["light"]=c3[2].number_input("Свет (%)",0,value=int(it.get("light",0)),key=f"l{slot}")
     if st.button("🔄 Пересчитать",type="primary"):
-        recalc_equip(caster); recalc(data); st.success(f"Броня {caster['armor']}"); persist_and_rerun()
+        recalc(data); st.success(f"Броня {caster['armor']}"); persist_and_rerun()
 
 # ===================== ХАРАКТЕРИСТИКИ =====================
 elif page=="Характеристики":
@@ -2494,6 +2557,8 @@ elif page=="Инвентарь":
         caster["silver"]=s.number_input("Серебро",0,value=caster["silver"])
         caster["copper"]=c.number_input("Медь",0,value=caster["copper"])
     for i,it in enumerate(caster["inventory"]):
+        if "custom_item" in it:
+            continue
         with st.container(key=f'inventory_row_gm_{i}'):
             cols=st.columns([3,1,1,1])
             cols[0].write(f"**{it['name']}** · {it['type']}")

@@ -220,36 +220,13 @@ def overview(data,root):
             values=deepcopy(expected);values['xp']=max(0,values['xp']-e.xp_needed(values['level']));values['level']+=1;values['free_points']+=4;commit(root,'attributes',values,expected)
 
 def custom_consumable(data, root, item, expected):
-    from kalista_ability_ui import _condition_uses_target, _labels
-    from kalista_item_ui import describe_instance
-    from kalista_items import use_problem
+    from kalista_item_ui import render_consumable
 
     character_id, draft, _, _ = _sheet_scope.get()
-    describe_instance(data, item, active_character(data)["sheet_profile"]["level"])
-    if draft is not None:
-        return
-    identity = session_identity(st.session_state)
-    key = widget_key("ps_use_"+item["id"])
-    ability_id = item["custom_item"]["snapshot"]["use_ability"]
-    target = None
-    if not ability_id:
-        return
-    definition = data["custom_abilities"]["abilities"][ability_id]
-    if (_condition_uses_target(definition["conditions"]) or any(
-            {"target", "selected"}.intersection([effect["target"]] if "target" in effect else definition["targets"])
-            for effect in definition["effects"])):
-        candidates = {token: actor["name"] for token, actor in e.participants(data)
-                      if actor[e.hp_fields(actor)[0]] > 0 and token not in data.get("turn_excluded", ())}
-        valid = {token: name for token, name in candidates.items()
-                 if not use_problem(data, identity, character_id, item["id"], token)}
-        if valid:
-            labels = {None: "Цель не выбрана", **_labels(valid)}
-            target = st.selectbox("Цель расходника", list(labels), format_func=labels.__getitem__, key=key+"_target")
-    problem = use_problem(data, identity, character_id, item["id"], target)
-    if problem:
-        st.caption(problem)
-    if st.button("Применить", key=key, disabled=bool(problem)):
-        commit(root, "inventory", None, expected, item["id"], target=target)
+    if draft is None:
+        render_consumable(data, session_identity(st.session_state), character_id, item,
+                          widget_key("ps_use_"+item["id"]),
+                          lambda ident, target: commit(root, "inventory", None, expected, ident, target=target))
 
 
 def inventory(data,root):

@@ -122,6 +122,34 @@ def assign_loot(data,loot_id,recipient,changes=None):
     data.update(candidate)
 
 
+def _reserve_displaced(reserve, old, slot, replacement_id):
+    if not old.get("name"):
+        return
+    if "custom_item" in old:
+        old["equipped"] = False
+    else:
+        old.update(id=old.get("id") or uuid5(NAMESPACE_URL, replacement_id+':old:'+old["name"]).hex,
+                   slot=slot)
+    reserve.append(old)
+
+
+def move_root_gear(character, item, slot, equipped):
+    """Move a catalogue instance itself between Kalista's slot and reserve."""
+    reserve = character.setdefault("equipment_reserve", [])
+    current = character["equipment"][slot]
+    if equipped:
+        if current is item:
+            return
+        reserve.remove(item)
+        _reserve_displaced(reserve, current, slot, item["id"])
+        item["equipped"] = True
+        character["equipment"][slot] = item
+    elif current is item:
+        item["equipped"] = False
+        reserve.append(item)
+        character["equipment"][slot] = {"name": "", "rarity": "Обычный"}
+
+
 def equip_root_reserve(data,item_id):
     from kalista_engine import DEFAULT, kalista_dot_damage, participant, recalc, validate_tree
 
@@ -132,16 +160,22 @@ def equip_root_reserve(data,item_id):
     if not item:raise ValueError('Предмет уже надет или отсутствует')
     slot=item['slot'];slot='Оружие 1 (посох)' if slot=='Оружие 1' else slot
     if slot not in character['equipment']:raise ValueError('Неизвестная ячейка')
-    old = deepcopy(character['equipment'][slot])
+    if "custom_item" in item:
+        raise ValueError("Используйте операцию экипировки каталога")
+    old = character["equipment"][slot]
+    if "custom_item" in old and data["combat_active"]:
+        raise ValueError("Пользовательскую экипировку можно менять вне боя")
     reserve.remove(item)
-    if old.get('name'):
-        old.update(id=uuid5(NAMESPACE_URL,item_id+':old:'+old['name']).hex,slot=slot)
-        reserve.append(old)
+    _reserve_displaced(reserve, old, slot, item_id)
     equipment = {key: 0 for key in ('armor','attack','int','wis','spi','fire','dark','earth','water','air','light')}
     equipment.update({k:deepcopy(v) for k,v in item.items() if k not in ('id','slot')})
     validate_tree(equipment, DEFAULT['equipment'].get(slot, {}), 'экипировка')
     _prepare_gear(equipment, 'player', character['level'], root=True)
     character['equipment'][slot] = equipment
+    if "custom_item" in old:
+        from kalista_items import sync_equipment
+
+        sync_equipment(candidate, 'player')
     recalc(candidate)
     for spell in character['spells']:
         dot = spell.get('dot')

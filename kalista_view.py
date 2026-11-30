@@ -222,7 +222,7 @@ def gm_view(page,data,apply_item,apply_special=None,apply_equip=None,persist=Non
         with st.container(key='equipment_cards_root'):
             columns=st.columns(2)
         for slot_index,(slot,x) in enumerate(caster['equipment'].items()):
-            if selected!='Все' and x.get('rarity','Обычный')!=selected:continue
+            if 'custom_item' in x or (selected!='Все' and x.get('rarity','Обычный')!=selected):continue
             with columns[slot_index%2]:
                 with st.container(border=True):
                     st.caption(slot.replace(' (посох)',''))
@@ -231,7 +231,7 @@ def gm_view(page,data,apply_item,apply_special=None,apply_equip=None,persist=Non
                         with st.expander('Все свойства · '+x['name']):show_gear(x,root=True)
         with st.expander('Резерв'):
             for x in caster.get('equipment_reserve',[]):
-                if selected!='Все' and x.get('rarity','Обычный')!=selected:continue
+                if 'custom_item' in x or (selected!='Все' and x.get('rarity','Обычный')!=selected):continue
                 gear_summary(x,root=True)
                 with st.expander('Свойства и сравнение · '+x['name']):
                     show_gear(x,root=True);show_comparison(data,x,'player')
@@ -239,7 +239,7 @@ def gm_view(page,data,apply_item,apply_special=None,apply_equip=None,persist=Non
     elif page=='Инвентарь':
         st.caption(f"Золото {caster['gold']} · Серебро {caster['silver']} · Медь {caster['copper']}")
         for i,x in enumerate(caster['inventory']):
-            if selected!='Все' and x.get('rarity','Обычный')!=selected:continue
+            if 'custom_item' in x or (selected!='Все' and x.get('rarity','Обычный')!=selected):continue
             with st.container(border=True):
                 cols=st.columns([4,1]);cols[0].write(f"**{x['name']}** × {x['qty']}")
                 cols[0].markdown(rarity_badge(x),unsafe_allow_html=True)

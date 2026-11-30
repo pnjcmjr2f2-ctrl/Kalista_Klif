@@ -391,6 +391,108 @@ class RuntimeTests(TestCase):
             self.assertEqual(losses, [round(damage), round(damage)] if roll < .65 and not retaliation_dodge
                              and distance == "Ближняя" else [0, 0])
 
+    def test_kalista_catalog_equipment_and_cold_load(self):
+        from shutil import copyfile
+        from streamlit.testing.v1 import AppTest
+        from проверка_авторизации import access
+
+        import kalista_item_loot as loot
+        import kalista_items as items
+
+        e.recalc(self.game)
+        original = deepcopy(self.actor("player"))
+        self.put("answer", "reactive", "attack_attempt", [
+            dict(id="hit", kind="damage", damage_type="Физический", value=5, target="source")
+        ], targets=["source"], trigger_actor="target", cooldown=3, charges=2)
+        self.put("draught", "active", "manual", [dict(id="aid", kind="heal", value=8, target="selected")],
+                 targets=["selected"], counts_action=False)
+        ring = items.put_template(self.game, GM, item_template("Печать", "Кольцо 1",
+                                  rarity="Легендарный", bonuses={"Броня": 8},
+                                  scaling={"Броня": {"mode": "linear", "rate": 1}},
+                                  abilities=["rage_strike", "answer"], resources=["rage"]))
+        amulet = items.put_template(self.game, GM, item_template("Знак", "Ожерелье"))
+        potion = items.put_template(self.game, GM, item_template("Настой", use_ability="draught", charges=2))
+        items.put_set(self.game, GM, dict(name="Дозор", parts=[ring, amulet], tiers=[
+            dict(count=2, bonuses={"Броня": 5}, scaling={}, abilities=["low_hp"], resources=[])]))
+        table = loot.put_table(self.game, GM, dict(name="Награда", rolls=0, empty_weight=0, entries=[
+            dict(item=potion, minimum=1, maximum=1, weight=0, guaranteed=True)]))
+        loot.resolve(self.game, GM, loot.roll_table(self.game, GM, table), recipient=HERO_ID)
+        drink, = [row for row in self.actor("player")["inventory"] if items.INSTANCE in row]
+        seal = items.grant_item(self.game, GM, HERO_ID, ring)
+        sign = items.grant_item(self.game, GM, HERO_ID, amulet)
+        bad = items.put_template(self.game, GM, item_template("Недопустимый", "Кольцо 2",
+                                                            bonuses={"Шанс крита": 1}))
+        before = deepcopy(self.game)
+        with self.assertRaisesRegex(ValueError, "не поддерживает"):
+            items.grant_item(self.game, GM, HERO_ID, bad)
+        with self.assertRaisesRegex(ValueError, "другому контроллеру"):
+            items.equip_item(self.game, PLAYER, HERO_ID, seal)
+        self.assertEqual(self.game, before)
+        items.configure_instance(self.game, GM, HERO_ID, seal, overrides={"Броня": 12})
+        preview = items.preview_instance(self.game, GM, HERO_ID, seal, original["level"])
+        self.assertEqual(preview["Броня"], 12)
+        slots = ("Кольцо 1", "Ожерелье")
+        displaced = sum(e.effective_item(original["equipment"][slot], True, original["level"]).get("armor", 0)
+                        for slot in slots)
+        items.equip_item(self.game, GM, HERO_ID, seal)
+        items.equip_item(self.game, GM, HERO_ID, sign)
+        for _ in range(2):
+            e.recalc(self.game)
+            self.assertEqual(self.actor("player")["armor"], original["armor"] - displaced + 17)
+        e.set_initiative(self.game, "player", 999)
+        e.start_combat(self.game)
+        self.assertTrue(r.activate(self.game, GM, HERO_ID, "rage_strike"))
+        self.actor("player")["hp_current"] -= 12
+        self.assertTrue(items.use_item(self.game, GM, HERO_ID, drink["id"], target="player"))
+        self.assertEqual(items._find(self.actor("player"), drink["id"], "inventory")[items.INSTANCE]["charges_left"], 1)
+        with patch.object(e.random, "random", return_value=.99):
+            self.strike("enemy:1", "player")
+        self.assertEqual(self.hp("enemy:1"), 194)
+        e.end_combat(self.game)
+        original_instance = deepcopy(self.actor("player")["equipment"]["Кольцо 1"])
+        self.assertEqual(original_instance[items.INSTANCE]["states"]["answer"]["charges_left"], 1)
+        self.assertEqual(original_instance[items.INSTANCE]["states"]["answer"]["cooldown_left"], 3)
+        items.equip_item(self.game, GM, HERO_ID, seal, equipped=False)
+        self.assertFalse(list(items.set_bonuses(self.game, self.actor("player"))))
+        items.equip_item(self.game, GM, HERO_ID, seal)
+        self.assertEqual(self.actor("player")["equipment"]["Кольцо 1"], original_instance)
+        self.assertEqual(self.actor("player")["passives"], original["passives"])
+        self.assertEqual(self.actor("player")["skill_ranks"], original["skill_ranks"])
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "kalista_save.json"
+            saved = write_state(path, self.game, revision(""), e.migrate_save)
+            cold, rev = load_current_state(path)
+            self.assertEqual(rev, saved)
+            self.assertEqual(e.participant(cold, "player")["equipment"]["Кольцо 1"], original_instance)
+            self.assertEqual(items._find(e.participant(cold, "player"), drink["id"], "inventory"),
+                             items._find(self.actor("player"), drink["id"], "inventory"))
+            script = path.with_name("kalista_app.py")
+            copyfile(Path(__file__).with_name(script.name), script)
+            app = AppTest.from_file(str(script), default_timeout=25)
+            app.secrets["access"] = access()
+            app.run()
+            app.selectbox(key="account_login").set_value("Ведущий")
+            app.text_input(key="account_password").set_value("gm-test")
+            next(row for row in app.button if row.label == "Войти").click().run()
+            app.radio(key="page").set_value("Экипировка").run()
+            self.assertFalse(list(app.exception))
+            self.assertTrue(any("Активен" in row.value for row in app.markdown))
+            next(row for row in app.button if row.label == "Снять" and row.key.endswith(seal)).click().run()
+            self.assertFalse(list(app.exception))
+            self.assertFalse(list(app.error))
+            cold, _ = load_current_state(path)
+            self.assertEqual(items._find(e.participant(cold, "player"), seal, "equipment")[items.INSTANCE],
+                             original_instance[items.INSTANCE])
+            app.radio(key="page").set_value("Инвентарь").run()
+            self.assertFalse(list(app.exception))
+            target = next(row for row in app.selectbox if row.label == "Цель расходника")
+            target.set_value("player").run()
+            next(row for row in app.button if row.key and row.key.startswith("hero-use:")).click().run()
+            self.assertFalse(list(app.exception))
+            self.assertFalse(list(app.error))
+            cold, _ = load_current_state(path)
+            self.assertEqual(items._find(e.participant(cold, "player"), drink["id"], "inventory")["qty"], 0)
+
     def test_item_artifact_sources_survive_reequip(self):
         import kalista_items as items
 

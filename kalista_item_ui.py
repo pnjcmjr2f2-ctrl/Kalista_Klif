@@ -5,7 +5,7 @@ import kalista_abilities as a
 import kalista_ability_ui as ui
 import kalista_item_loot as loot
 import kalista_items as items
-from kalista_characters import list_characters
+from kalista_characters import HERO_ID, list_characters
 from kalista_player_model import BONUSES, EQUIPMENT_SLOTS, STATS
 from kalista_rarity import RARITIES
 
@@ -149,12 +149,42 @@ def describe_instance(data, item, level):
     _properties(data, spec, states=meta["states"], level=level)
 
 
+def render_consumable(data, identity, character_id, item, key, apply):
+    import kalista_engine as e
+    from kalista_ability_ui import _condition_uses_target, _labels
+    from kalista_characters import get_character
+    from kalista_items import use_problem
+
+    actor = e.participant(data, get_character(data, character_id).combat_token)
+    describe_instance(data, item, items._level(actor))
+    ability_id = item["custom_item"]["snapshot"]["use_ability"]
+    target = None
+    if not ability_id:
+        return
+    definition = data["custom_abilities"]["abilities"][ability_id]
+    if (_condition_uses_target(definition["conditions"]) or any(
+            {"target", "selected"}.intersection([effect["target"]] if "target" in effect else definition["targets"])
+            for effect in definition["effects"])):
+        candidates = {token: actor["name"] for token, actor in e.participants(data)
+                      if actor[e.hp_fields(actor)[0]] > 0 and token not in data.get("turn_excluded", ())}
+        valid = {token: name for token, name in candidates.items()
+                 if not use_problem(data, identity, character_id, item["id"], token)}
+        if valid:
+            labels = {None: "Цель не выбрана", **_labels(valid)}
+            target = st.selectbox("Цель расходника", list(labels), format_func=labels.__getitem__, key=key+"_target")
+    problem = use_problem(data, identity, character_id, item["id"], target)
+    if problem:
+        st.caption(problem)
+    if st.button("Применить", key=key, disabled=bool(problem)):
+        apply(item["id"], target)
+
+
 def show_sets(data, actor):
     worn = {item[items.INSTANCE]["template"] for item in items._equipped(actor)}
     for record in items._catalog(data)["sets"].values():
         count = len(worn.intersection(record["parts"]))
         owned = any(row.get(items.INSTANCE, {}).get("template") in record["parts"]
-                    for row in actor["sheet_profile"]["equipment"])
+                    for row in items._rows(actor, "equipment"))
         if owned:
             with st.container(border=True):
                 st.markdown(f"**{record['name']} · {count}/{len(record['parts'])}**")
@@ -197,8 +227,10 @@ def _instances(data, owners, root, revision, write):
         st.info("Добавьте персонажа со стандартным листом.")
         return
     owner = ui._pick("Владелец предметов", owners, root+"owner")
-    profile = data["characters"][owner]["sheet_profile"]
-    records = {row["id"]: row for group in ("equipment", "inventory") for row in profile[group] if items.INSTANCE in row}
+    actor = data["characters"][owner]
+    level_now = items._level(actor)
+    records = {row["id"]: row for group in ("equipment", "inventory")
+               for row in items._rows(actor, group) if items.INSTANCE in row}
     if not records:
         st.info("У персонажа пока нет пользовательских предметов.")
         return
@@ -216,12 +248,12 @@ def _instances(data, owners, root, revision, write):
     for key, value in spec["bonuses"].items():
         if ui._input(st.checkbox, f"Переопределить · {key}", value=key in meta["overrides"], key=prefix+key+"?"):
             overrides[key] = ui._input(st.number_input, key, value=float(meta["overrides"].get(key, value)), key=prefix+key)
-    describe_instance(data, item, profile["level"])
+    describe_instance(data, item, level_now)
     if spec["slot"]:
         from kalista_growth import effective_item
 
         level = ui._count("Уровень для индивидуального предпросмотра", prefix+"preview",
-                          profile["level"], 1, a.MAX_LEVEL)
+                          level_now, 1, a.MAX_LEVEL)
         base = effective_item(item, level=level)["bonuses"]
         _show_bonuses(items._scale(base, spec["scaling"], level, overrides))
     if ui._button("Сохранить экземпляр", key=prefix+"save", disabled=data["combat_active"] or seen != revision):
@@ -304,7 +336,7 @@ def _loot(data, templates, owners, root, revision, write):
 def render(data, identity, campaign, revision, write):
     catalog = items.list_catalog(data, identity)
     owners = ui._labels({entry.character_id: entry.name for entry in list_characters(data)
-                         if data["characters"][entry.character_id].get("sheet_profile")})
+                         if entry.character_id == HERO_ID or data["characters"][entry.character_id].get("sheet_profile")})
     root = f"{ui.EDIT_PREFIX}items:{campaign}:"
     st.header("Предметы")
     if data["combat_active"]:
