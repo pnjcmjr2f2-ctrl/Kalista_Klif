@@ -163,6 +163,10 @@ def membership(data, identity, character, faction, rank, *, reason, override=Fal
     else:
         ranks[faction] = rank
     _log(data, "membership", reason=reason, character=character, target=faction, before=previous, after=rank)
+    if "world" in data and previous != rank:
+        from kalista_world import log_auto
+
+        log_auto(data, "membership", "Членство · "+row["name"], reason, participants=[character])
 
 
 def _settings(data, row):

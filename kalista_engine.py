@@ -641,6 +641,10 @@ def validate_current_save(data):
         from kalista_items import validate_items
 
         validate_items(data)
+        if "world" in data:
+            from kalista_world import validate as validate_world
+
+            validate_world(data)
         if "economy" in data:
             from kalista_economy import validate as validate_economy
 
@@ -1709,6 +1713,13 @@ def _start_combat(data, *, encounter=None):
 def _end_combat(data):
     ability_runtime.lifecycle(data, "combat_end")
     reward=settle_rewards(data)
+    if reward and "world" in data:
+        from kalista_world import log_auto
+
+        eligible = {row["id"] for row in reward["enemies"]}
+        for enemy in data["enemies"]:
+            if enemy["id"] in eligible and enemy.get("is_boss"):
+                log_auto(data, "victory", "Победа · "+enemy["name"])
     if "scenario_progress" in data:
         from kalista_scenarios import encounter_result
 
@@ -1962,6 +1973,19 @@ def add_npc_to_battle(data, npc_id):
     if npc is None: raise ValueError('NPC больше не существует')
     if npc_battle_token(data, npc_id): raise ValueError('Этот NPC уже среди участников боя')
     validate_campaign(data)
+    if npc.get("character_id"):
+        from kalista_characters import character_bindings
+
+        return next(token for token, key in character_bindings(data).items() if key == npc["character_id"])
+    template = data.get("world", {}).get("npcs", {}).get(npc_id, {}).get("enemy")
+    if template:
+        from kalista_enemy_templates import _spawn
+
+        token = _spawn(data, template, rewarded=npc["side"] == "Враг")
+        participant(data, token).update(name=npc["name"], side=npc["side"], source_npc_id=npc_id)
+        if data["combat_active"]:
+            refresh_turn_order(data)
+        return token
     enemy_id = data['next_enemy_id']
     stats = {key:deepcopy(npc['combat'][key]) for key in ('hp','hp_max','armor','attack_damage','attack_type','heal_amount','initiative')}
     stats['resists'] = {element:npc['combat']['resists'][element] for element in ELEMENTS}
@@ -1988,6 +2012,10 @@ def scene_player_text(data, scene_id):
     if scene['location']: lines.extend(['', f"Место: {scene['location']}"])
     if scene['summary']: lines.extend(['', scene['summary']])
     linked = [npc_record(data, npc_id) for npc_id in scene['npc_ids']]
+    if "world" in data:
+        from kalista_world import npc_public
+
+        linked = [row for row in linked if npc_public(data, row["id"])]
     if linked: lines.extend(['', '## Участники'])
     for npc in linked:
         lines.extend(['', f"### {npc['name']}"])

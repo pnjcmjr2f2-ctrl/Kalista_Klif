@@ -490,7 +490,7 @@ def _progress(data, identity, prefix, revision, commit, loot):
             if st.button("Запустить столкновение", key=key+"start"):
                 if commit(revision, core.start_encounter):
                     st.rerun()
-        override = "economy" in data and st.checkbox("Разрешить переход по решению ведущего",
+        override = ("economy" in data or "world" in data) and st.checkbox("Разрешить переход по решению ведущего",
                                                       key=key+"transition-override")
         for destination, reasons in core.transition_options(data, identity, override):
             if reasons:

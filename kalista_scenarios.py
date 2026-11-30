@@ -326,7 +326,8 @@ def validate_scenario(data):
     _validate_definition(definition, ready=True)
     progress = data.get("scenario_progress")
     fields = {"visited", "completed", "quests", "outcomes", "encounter", "finished"}
-    if not isinstance(progress, dict) or progress.keys() != fields:
+    optional = {"quest_runs"} if "world" in data else set()
+    if not isinstance(progress, dict) or not fields <= progress.keys() or progress.keys() - fields - optional:
         raise ValueError("Повреждено прохождение сценария")
     scenes = definition["scenes"]
     for key in ("visited", "completed"):
@@ -409,7 +410,7 @@ def _activate(data, scene_id):
         progress["visited"].append(scene_id)
     scene = data["scenario"]["scenes"][scene_id]
     for quest_id in scene["quest_ids"]:
-        if progress["quests"][quest_id] == "Ожидание":
+        if progress["quests"][quest_id] == "Ожидание" and quest_id not in data.get("world", {}).get("quests", {}):
             progress["quests"][quest_id] = "Активен"
     _configure_scene_map(data, scene)
 
@@ -420,7 +421,10 @@ def _configure_scene_map(data, scene):
     if scene["map_id"]:
         record = data["scenario"]["maps"][scene["map_id"]]
         data["battle_maps"]["calibrations"][scene["map_id"]] = deepcopy(record["calibration"])
-        data["battle_maps"]["obstacles"]["map:" + scene["map_id"]] = deepcopy(record["walls"])
+        layer = "map:"+scene["map_id"]
+        table = data["battle_maps"]["obstacles"]
+        managed = [wall for wall in table.get(layer, []) if wall["id"].startswith("world:")]
+        table[layer] = deepcopy(record["walls"]) + managed
     assign_map(data, scene["map_id"])
     data["distance_mode"] = "meters" if scene["map_id"] or scene["positions"] or any(
         "position" in placement for placement in scene["opponents"]
@@ -475,8 +479,15 @@ def set_quest_status(data, identity, quest_id, status, override=False):
     progress = data["scenario_progress"]
     if not _valid_id(quest_id) or quest_id not in progress["quests"] or status not in STATUSES or progress["finished"]:
         raise ValueError("Некорректное изменение квеста")
+    old_status = progress["quests"][quest_id]
+    if quest_id in data.get("world", {}).get("quests", {}):
+        raise ValueError("Цели и исход этого квеста управляются в разделе «Квесты мира»")
     if "economy" not in data:
         progress["quests"][quest_id] = status
+        if status == "Выполнен" and old_status != status and "world" in data:
+            from kalista_world import log_auto
+
+            log_auto(data, "quest", data["scenario"]["quests"][quest_id]["name"], quests=[quest_id])
         return
     from kalista_economy import scenario_allowed, scenario_rewards
 
@@ -486,6 +497,10 @@ def set_quest_status(data, identity, quest_id, status, override=False):
     candidate["scenario_progress"]["quests"][quest_id] = status
     if status == "Выполнен":
         scenario_rewards(candidate, identity, "quest", quest_id)
+        if old_status != status and "world" in candidate:
+            from kalista_world import log_auto
+
+            log_auto(candidate, "quest", candidate["scenario"]["quests"][quest_id]["name"], quests=[quest_id])
     _publish(data, candidate)
 
 
@@ -512,6 +527,11 @@ def transition_options(data, identity, override=False):
 
             if not scenario_allowed(data, "transition", scene["id"], rule["to"]):
                 reasons.append("Требуется репутация для перехода")
+        if "world" in data and not override:
+            from kalista_world import route_allowed
+
+            if not route_allowed(data, scene["id"], rule["to"]):
+                reasons.append("Не выполнены условия мира")
         result.append((rule["to"], reasons))
     return result
 
@@ -520,18 +540,27 @@ def available_transitions(data, identity, override=False):
     return [target for target, reasons in transition_options(data, identity, override) if not reasons]
 
 
-def public_quests(data, character=None):
+def public_quests(data, character=None, *, all_open=False):
     if "scenario" not in data:
         return []
     definition = data["scenario"]
     scene = definition["scenes"][data["active_scene_id"]]
     status = data["scenario_progress"]["quests"]
-    keys = [key for key in scene["quest_ids"] if definition["quests"][key].get("visible", True)]
+    scoped = (dict.fromkeys(key for ident in data["scenario_progress"]["visited"]
+                            for key in definition["scenes"][ident]["quest_ids"]) if all_open else scene["quest_ids"])
+    keys = [key for key in scoped if definition["quests"][key].get("visible", True)
+            and (not all_open or status[key] in {"Активен", "Выполнен", "Провален"})]
     if "economy" in data:
         from kalista_economy import scenario_links, allows
 
         keys = [key for key in keys if all(allows(data, character, row.get("gate"))
                                            for _, row in scenario_links(data, "quest", key))]
+    if "world" in data:
+        from kalista_world import quest_public, public_goals
+
+        return [dict(name=definition["quests"][key]["name"], desc=definition["quests"][key]["desc"],
+                     status=status[key], goals=public_goals(data, key)) for key in keys
+                if quest_public(data, key, character)]
     return [dict(name=definition["quests"][key]["name"], desc=definition["quests"][key]["desc"],
                  status=status[key]) for key in keys]
 
@@ -597,6 +626,10 @@ def finish_scenario(data, identity):
     candidate = deepcopy(data)
     _complete_scene(candidate, identity)
     candidate["scenario_progress"]["finished"] = True
+    if "world" in candidate:
+        from kalista_world import log_auto
+
+        log_auto(candidate, "scenario", candidate["scenario"]["name"], "Сценарий завершён")
     _publish(data, candidate)
 
 

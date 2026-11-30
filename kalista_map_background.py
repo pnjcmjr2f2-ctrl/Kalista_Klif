@@ -66,12 +66,28 @@ def assign_map(data,ident):
     from kalista_engine import invalidate_player_requests
     invalidate_player_requests(data,'Карта изменилась; предложи действие заново')
 
-def background(data,ident=None,uncalibrated=False):
+def background(data,ident=None,uncalibrated=False,*,public=False):
     ident=map_id(data) if ident is None else ident
+    if "world" in data:
+        from kalista_world import map_open, redact_background
+
+        if public and not map_open(data, ident):
+            return None
+        world_map = data["world"]["maps"].get(ident, {})
+        if "image" in world_map:
+            config = data["battle_maps"]["calibrations"].get(ident)
+            if not config and not uncalibrated:
+                return None
+            result = dict(id=ident+":"+str(data.get("map_revision", 0)),
+                          src="data:image/webp;base64,"+world_map["image"], name=world_map["name"],
+                          width=world_map["width"], height=world_map["height"],
+                          metres_per_pixel=1. if uncalibrated else config["metres_per_pixel"])
+            return redact_background(data, ident, result) if public else result
     item=next((i for i in catalog() if i['id']==ident),None)
     if not item:return None
     config=data.get('battle_maps',{}).get('calibrations',{}).get(ident)
     if not config and not uncalibrated:return None
     src=ROOT/item['file']
     if not src.is_file():return None
-    return dict(id=ident,src='maps/'+item['file'],width=item['width'],height=item['height'],metres_per_pixel=config['metres_per_pixel'] if config and not uncalibrated else 1.,name=item['name'])
+    result = dict(id=ident,src='maps/'+item['file'],width=item['width'],height=item['height'],metres_per_pixel=config['metres_per_pixel'] if config and not uncalibrated else 1.,name=item['name'])
+    return redact_background(data, ident, result) if public and 'world' in data else result

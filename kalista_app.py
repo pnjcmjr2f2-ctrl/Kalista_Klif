@@ -1163,7 +1163,7 @@ def render_battle_workstation(data,source,target_key,player_mode=False):
     with st.container(key='battle_workstation'):
         map_column,panel=st.columns([1.65,1],gap='medium')
         with map_column:
-            backdrop=background(data)
+            backdrop=background(data, public=player_mode)
             if backdrop:st.caption('Локация: '+backdrop['name'])
             if data.get('distance_mode')=='meters':
                 destination=tactical_map(data,source,'shared_map_'+source,center=center,radius=ability.get('area_radius_m',0) if area else 0,shape=ability.get('area_shape','circle') if area else 'circle',cone_length=ability.get('cone_length_m',0) if area else 0,cone_angle=ability.get('cone_angle_deg',60) if area else 60,mode='setup' if setup else 'move' if mode=='Перемещение' else 'area' if area else 'target',selected=selected,target=target,target_key=target_key,range_m=ability_range(ability) if ability and mode=='Атака' else None, private_token=source if player_mode else None)
@@ -2090,13 +2090,13 @@ def render_player():
     if section == "Сцена":
         from kalista_map_library_ui import render_scene_map
 
-        render_scene_map(data)
+        render_scene_map(data, public=True)
         if public["scene"]:
             st.markdown(public["scene"])
         else:
             st.caption("Ведущий ещё не начал сцену")
         quests = public.get("scene_quests", [])
-        if "economy" in data and controlled and "scenario" in data:
+        if ("economy" in data or "world" in data) and controlled and "scenario" in data:
             from kalista_scenarios import public_quests
 
             if len(controlled) > 1:
@@ -2111,10 +2111,17 @@ def render_player():
                 st.write(f'{quest["name"]} · {quest["status"]}')
                 if quest["desc"]:
                     st.write(quest["desc"])
+                for goal in quest.get("goals", []):
+                    st.caption(("✓ " if goal["done"] else "○ ")+goal["name"])
         return
     if public["combat_active"] and section != "Бой":
         current = get_current_actor(data)
         st.info(f"Раунд {public['round']} · Ход: {current['name'] if current else 'нет участников'}")
+    if not controlled and section in {"Мир", "Летопись"}:
+        from kalista_world_ui import render_player as render_public_world
+
+        render_public_world(data, identity, None, section)
+        return
     if not controlled:
         st.info("Нет персонажей, назначенных этому контроллеру.")
         if section == "Бой":
@@ -2129,6 +2136,11 @@ def render_player():
     character_id = controlled[token]
     require_character(data, identity, character_id)
     combatant = participant(data, token)
+    if section in {"Мир", "Летопись"}:
+        from kalista_world_ui import render_player as render_public_world
+
+        render_public_world(data, identity, character_id, section)
+        return
     if section in {"Торговля", "Репутация"}:
         from kalista_economy import write_operation
         from kalista_economy_ui import render_reputation, render_trade
@@ -2246,7 +2258,7 @@ if role == 'player':
     if st.session_state.get('player_section')=='Действия':st.session_state['player_section']='Бой'
     with st.sidebar:
         render_sidebar_title()
-        st.radio('Меню персонажа',(*PLAYER_SECTIONS, 'Мои способности', 'Торговля', 'Репутация'),key='player_section',label_visibility='collapsed')
+        st.radio('Меню персонажа',(*PLAYER_SECTIONS, 'Мои способности', 'Торговля', 'Репутация', 'Мир', 'Летопись'),key='player_section',label_visibility='collapsed')
         st.toggle('Режим редактирования',key='_edit_mode',help='Показывает поля настройки персонажа. Игровые действия доступны и без него.')
         st.divider()
         if st.button('Выйти', key='player_logout'):
@@ -2304,7 +2316,7 @@ with st.sidebar:
         st.session_state.clear();st.rerun()
     # Действия игрока применяются напрямую; очередь согласования больше не используется.
     st.toggle('Режим редактирования',key='_edit_mode',help='Показывает настройки персонажей, сцен и правил.')
-    page=st.radio("Меню",["Обзор","Бой","Отряд","Экипировка","Характеристики","Инвентарь","Заклинания","Квесты","Ведущий","Кубики","Биография","Сценарий","Способности","Предметы","Противники","Библиотека","Торговля","Экономика","Фракции и репутация","Управление кампаниями"],label_visibility="collapsed", key="page")
+    page=st.radio("Меню",["Обзор","Бой","Отряд","Экипировка","Характеристики","Инвентарь","Заклинания","Квесты","Ведущий","Кубики","Биография","Сценарий","Способности","Предметы","Противники","Библиотека","Торговля","Экономика","Фракции и репутация","Мир","Карты мира","Квесты мира","Летопись","Управление кампаниями"],label_visibility="collapsed", key="page")
     st.divider()
     if editing() and page != "Управление кампаниями":
         if st.button("💾 Сохранить",use_container_width=True):
@@ -2363,6 +2375,27 @@ def render_extended_enemy(data, token):
             campaign = st.session_state["_active_campaign"].campaign_id
             render_actor(data, token, session_identity(st.session_state), f"abilityedit:combat-enemy:{campaign}:",
                          st.session_state["_save_revision"], commit_enemy)
+
+
+if page in {"Мир", "Карты мира", "Квесты мира", "Летопись"}:
+    from kalista_world import write_operation
+    from kalista_world_ui import render_gm as render_world
+
+    def commit_world(revision, operation, *args, **kwargs):
+        result, _ = commit_catalog_change(write_operation, revision, operation, *args, **kwargs)
+        return result
+
+    if not has_pending_changes():
+        latest, revision = read_active_game()
+        if latest is not None and revision != st.session_state["_save_revision"]:
+            recalc(latest)
+            data = st.session_state["data"] = latest
+            st.session_state["_committed_data"] = deepcopy(latest)
+            st.session_state["_save_revision"] = revision
+
+    render_world(page, data, session_identity(st.session_state), st.session_state["_active_campaign"].campaign_id,
+                 st.session_state["_save_revision"], commit_world)
+    st.stop()
 
 
 if page in {"Торговля", "Экономика", "Фракции и репутация"}:

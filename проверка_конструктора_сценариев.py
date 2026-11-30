@@ -67,6 +67,153 @@ class ScenarioUI(TestCase):
     def draft(self, app):
         return app.session_state["_scenario_drafts"][None]["definition"]
 
+    def test_world_quest_outcomes_calendar_and_chronicle(self):
+        import kalista_economy as eco
+        import kalista_items as items
+        import kalista_scenarios as scenarios
+        import kalista_world as world
+        from проверка_исполнения_способностей import item_template
+
+        data = campaign()
+        faction = eco.configure(data, GM, "factions", {"name": "Дозор"})
+        target = "faction:"+faction
+        items.put_template(data, GM, item_template("Фонарь"))
+        merchant = eco.configure(data, GM, "merchants", {
+            "name": "Лавка", "stock": {}, "restock": {"count": 1, "period": 1}})
+        definition = scenarios.new_scenario(GM, "Подъёмный мост")
+        start = scenarios.create_scene(definition, GM, "Предместье")
+        end = scenarios.create_scene(definition, GM, "Крепость")
+        scenarios.update_scene(definition, GM, start, transitions=[{"to": end}])
+        scenarios.set_initial_scene(definition, GM, start)
+        scenarios.install_scenario(data, GM, definition)
+        town = world.configure(data, GM, "locations", {"name": "Город", "kind": "Поселение", "public": True})
+        bridge = world.configure(data, GM, "locations", {"name": "Мост", "kind": "Локация", "parent": town})
+        world.put_npc(data, GM, {"name": "Тайный дозорный", "gm_notes": "PRIVATE_WATCH"},
+                      {"location": town, "public": False})
+        world.configure(data, GM, "auto", {"quest": True, "flag": True})
+        world.set_flag(data, GM, "bridge", False)
+        world.configure(data, GM, "routes", {
+            "from": start, "to": end, "condition": {"flags": {"bridge": True}, "scene": end}})
+        quest = world.create_quest(data, GM, "Починить мост", "Восстановить проход.", start, {
+            "kind": "main", "character": "scout", "limit": 2, "open": {"reputation": {"target": target, "min": 1}},
+            "stages": {
+                "find": {"name": "Осмотр", "goals": {"inspect": {"name": "Осмотреть опоры"}}},
+                "build": {"name": "Ремонт", "after": ["find"], "goals": {
+                    "repair": {"name": "Починить опоры"}, "extra": {"name": "PRIVATE_GOAL", "public": False, "optional": True}}}},
+            "outcomes": {"good": {"name": "Проход открыт", "status": world.SUCCESS, "reward": {
+                "currency": 25, "reputation": {target: 3}, "flags": {"bridge": True}, "locations": [bridge], "scenes": [end]}},
+                         "bad": {"name": "Ремонт сорван", "status": world.FAILURE}}})
+        self.assertFalse(scenarios.available_transitions(data, GM))
+        with self.assertRaises(ValueError):
+            world.change_quest(data, GM, quest, "start")
+        eco.adjust_reputation(data, GM, target, 1, character="scout", reason="Знакомство")
+        world.change_quest(data, GM, quest, "start")
+        self.assertNotIn("Починить опоры", str(world.public_state(data, GM, "scout")))
+        with self.assertRaises(ValueError):
+            world.change_quest(data, GM, quest, "goal", goal="repair")
+        for goal in ("inspect", "repair"):
+            world.change_quest(data, GM, quest, "goal", goal=goal)
+        purse = eco.coins(eco._purse(data["characters"]["scout"]))
+        world.change_quest(data, GM, quest, "finish", outcome="good")
+        with self.assertRaises(ValueError):
+            world.change_quest(data, GM, quest, "finish", outcome="good")
+        self.assertEqual(eco.coins(eco._purse(data["characters"]["scout"])), purse+25)
+        self.assertEqual(eco.reputation(data, "scout", target), 4)
+        self.assertTrue(world.location_public(data, bridge))
+        self.assertEqual(scenarios.available_transitions(data, GM), [end])
+        world.change_quest(data, GM, quest, "start")
+        world.change_quest(data, GM, quest, "finish", outcome="bad")
+        self.assertEqual([run["outcome"] for run in data["scenario_progress"]["quest_runs"][quest]], ["good", "bad"])
+        with self.assertRaises(ValueError):
+            world.change_quest(data, GM, quest, "start")
+        world.set_time(data, GM, 1500)
+        self.assertEqual(eco.component(data)["clock"], 1)
+        self.assertEqual(len(eco.component(data)["merchants"][merchant]["stock"]), 1)
+        state = world.model(data)
+        self.assertEqual([row["category"] for row in state["chronicle"]], ["flag", "flag", "quest", "quest"])
+        journal = {"title": "Мост восстановлен", "location": bridge, "public": True}
+        world.log_event(data, GM, journal)
+        public = world.public_state(e.migrate_save(data), GM, "scout")
+        self.assertEqual(public["chronicle"][0]["time"], 1500)
+        self.assertNotIn("PRIVATE_", str(public))
+
+    def test_world_streamlit_map_visibility_revisions_and_restore(self):
+        from base64 import b64decode
+        from io import BytesIO
+
+        from PIL import Image
+
+        import kalista_world as world
+        from kalista_map_background import background
+        from kalista_storage import StaleState
+
+        with TemporaryDirectory() as directory:
+            script, save, _ = self.prepare(Path(directory))
+            blank, rev = load_current_state(save)
+            payload = BytesIO()
+            Image.new("RGB", (64, 64), "red").save(payload, format="PNG")
+            card, _ = world.write_operation(save, GM, rev, world.save_map, "Площадь",
+                                            payload=payload.getvalue(), public=True)
+            snapshot = create_snapshot(save)
+            gm = self.client(script)
+            gm.radio(key="page").set_value("Мир")
+            self.run_app(gm)
+            self.widget(gm, "text_input", "Название локации").set_value("Ратуша")
+            self.widget(gm, "checkbox", "Локация открыта игрокам").check()
+            self.widget(gm, "multiselect", "Карты локации").set_value([card])
+            self.button(gm, "Сохранить локацию")
+            gm.radio(key="page").set_value("Карты мира")
+            self.run_app(gm)
+            self.choose(gm, "Редактируемая карта", card)
+            self.widget(gm, "text_input", "Название объекта").set_value("Открытый колодец")
+            self.choose(gm, "Видимость объекта", "discovered")
+            self.button(gm, "Сохранить объект карты")
+            self.widget(gm, "text_input", "Название объекта").set_value("PRIVATE_MARKER")
+            self.choose(gm, "Видимость объекта", "hidden")
+            self.button(gm, "Сохранить объект карты")
+            stored, now = load_current_state(save)
+            objects = world.model(stored)["objects"][card]
+            marker = next(key for key, row in objects.items() if row["name"] == "Открытый колодец")
+            self.choose(gm, "Объект карты", marker)
+            self.widget(gm, "number_input", "X, м").set_value(2.0)
+            self.choose(gm, "Видимость объекта", "hidden")
+            self.button(gm, "Сохранить объект карты")
+            modified, now = load_current_state(save)
+            self.assertEqual(world.model(modified)["objects"][card][marker]["position"], [2., 0.])
+            self.assertFalse(world.visible_objects(modified, card, public=True))
+            self.choose(gm, "Видимость объекта", "discovered")
+            world.write_operation(save, GM, now, world.set_flag, "changed", True)
+            self.run_app(gm)
+            self.assertTrue(self.widget(gm, "button", "Сохранить объект карты").disabled)
+            self.button(gm, "Обновить форму")
+            self.choose(gm, "Видимость объекта", "discovered")
+            self.button(gm, "Сохранить объект карты")
+            stored, now = load_current_state(save)
+            with self.assertRaises(StaleState):
+                world.write_operation(save, GM, rev, world.set_flag, "unused", True)
+            with self.assertRaises(ValueError):
+                world.write_operation(save, PLAYER, now, world.set_time, 60)
+            self.assertEqual(load_current_state(save), (stored, now))
+            _, now = world.write_operation(save, GM, now, world.put_object, card, {
+                "name": "PRIVATE_ZONE", "kind": "Зона", "position": [5, -5],
+                "second": [20, -20], "visibility": "gm"})
+            cold, _ = load_current_state(save)
+            raster = background(cold, card, public=True)["src"]
+            with Image.open(BytesIO(b64decode(raster.split(",", 1)[1]))) as redacted:
+                self.assertEqual(redacted.getpixel((10, 10)), (36, 33, 43))
+                self.assertEqual(redacted.getpixel((50, 50)), (255, 0, 0))
+            player = self.client(script, PLAYER)
+            player.radio(key="player_section").set_value("Мир")
+            self.run_app(player)
+            content = " ".join(row.value for row in player.markdown)
+            self.assertIn("Открытый колодец", content)
+            self.assertNotIn("PRIVATE_", content)
+            restore_snapshot(save, snapshot, now, e.migrate_save)
+            restored, _ = load_current_state(save)
+            self.assertEqual(restored["characters"], blank["characters"])
+            self.assertEqual(world.model(restored)["locations"], {})
+            self.assertEqual(world.model(restored)["objects"], {})
+
     def test_trade_funds_services_and_instance_transfer(self):
         from copy import deepcopy
         import kalista_economy as eco

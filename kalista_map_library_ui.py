@@ -43,15 +43,19 @@ def render_library(data,persist,selected_id=None):
         st.caption('Расстановка сохраняется для сочетания сцены и карты. После первого включения расставь фигурки на нужных местах. Преграды учитываются после разметки ведущим в настройках карты.')
 
 
-def render_scene_map(data,key='scene_location'):
-    from kalista_map_background import ROOT
+def render_scene_map(data,key='scene_location',*,public=False):
+    from kalista_map_background import background
     from kalista_interactive_map import view_location
     assignments=data.get('battle_maps',{}).get('scene_displays',{})
     ident=assignments.get(scene_key(data),assignments.get('_world',''))
+
+    if not background(data, ident, uncalibrated=True, public=public):
+        return
     item=next((x for x in catalog() if x['id']==ident),None)
-    if item and (ROOT/(ident+'.webp')).exists():
+    item = item or data.get('world', {}).get('maps', {}).get(ident)
+    if item:
         st.markdown('**'+data['battle_maps'].get('metadata',{}).get(ident,{}).get('name',item['name'])+'**')
-        view_location(data,ident,key)
+        view_location(data,ident,key,public=public)
         if item.get('author'):st.caption(item['author']+' · '+item.get('license',''))
 
 
