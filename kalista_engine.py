@@ -1226,7 +1226,7 @@ def roll_spell_effects(data,spell,target,hit_amount=None):
     return extra+messages
 
 
-def spell_damage_preview(data,spell,target,raw,final_damage=None, *, defense_factor=1.0):
+def spell_damage_preview(data,spell,target,raw,final_damage=None, *, defense_factor=1.0, element_factor=None):
     if final_damage is not None:return damage_preview(target,final_damage,final=True)
     if spell['name']=='Теневой укол':return damage_preview(target,raw,final=True)
     schools=['Огонь','Тьма'] if spell['school']=='Огонь+Тьма' else [spell['school']]
@@ -1236,6 +1236,8 @@ def spell_damage_preview(data,spell,target,raw,final_damage=None, *, defense_fac
     for element in schools:
         part=raw/len(schools)
         defense=effective_defense(target,element)*defense_factor
+        if element_factor is not None:
+            defense *= element_factor(element)
         if element=='Огонь' and data.get('pepel_empower'):defense*=1-(.30+.01*(data["passives"]["ash_lady"].get("skill_rank",1)-1))
         reduced=max(0,part*(1-defense/100))
         if element=='Тьма' and 'dark_resist' in target.get('passives',{}):
@@ -1267,13 +1269,27 @@ def spell_attack_preview(data, spell, token, raw, final_damage=None, *, context=
     amount, effective, factor = ability_runtime.prepare_damage(
         data, context, raw if final_damage is None else final_damage)
     return spell_damage_preview(caster, spell, effective, amount,
-                                None if final_damage is None else amount, defense_factor=factor)
+        None if final_damage is None else amount, defense_factor=factor,
+        element_factor=lambda element: ability_runtime.element_defense_factor(data, context, element))
 
 
 def spell_event(data, spell, token):
     damage_type = spell["school"] if spell["school"] in DAMAGE_TYPES else "Огонь"
-    return ability_runtime.attack_context(data, "player", token, damage_type, "spell",
-                                          origin="spell", ability_id=spell["id"])
+    event = ability_runtime.attack_context(data, "player", token, damage_type, "spell",
+                                           origin="spell", ability_id=spell["id"])
+    elements = spell["school"].split("+")
+    event.update(split_spell=True, elements=elements, element=elements[0])
+    return event
+
+
+def spell_attack_raw(data, spell, token, dual=False, soul=False):
+    from kalista_skills import spell_damage
+
+    caster = participant(data, "player")
+    event = spell_event(data, spell, token)
+    delta = ability_runtime.stat_delta(data, "player", "spell_power", event)
+    projected = dict(caster, spell_power=max(0, caster.get("spell_power", 0) + delta/100)) if delta else caster
+    return spell_damage(projected, spell, dual, soul)
 
 
 def spell_attack_apply(data, spell, token, raw, final_damage, context):
@@ -1378,8 +1394,7 @@ def _cast_spell(data, caster, spell, target_token, crit, final_damage, shield_am
                   "source": f"spell:{spell['id']}", "desc": spell.get("desc", "")}
         validate_effect(effect)
     dual, soul = spell_bonuses(caster, spell)
-    from kalista_skills import spell_damage
-    raw = spell_damage(caster,spell,dual,soul) if action == "damage" else amount
+    raw = spell_attack_raw(data,spell,target_token,dual,soul) if action == "damage" else amount
     if crit and action == "damage":
         raw = round(raw * 1.5)
     empowered = spell_pepel_empowered(caster, spell, raw)
@@ -1409,8 +1424,10 @@ def _cast_spell(data, caster, spell, target_token, crit, final_damage, shield_am
             messages.extend(counterattack(data,'player',target_token,result))
             if final_damage is not None:messages.append('Урон назначен ведущим; щит учтён')
             if empowered:caster['pepel_empower']=False
+        ability_runtime.after_attack(data, context, expires, deferred=raw > 0 or missed)
         if not missed:messages.extend(roll_spell_effects(data,spell,target,raw))
-        ability_runtime.after_attack(data, context, expires)
+        if raw > 0:
+            ability_runtime.emit(data, "action_resolved", **context)
     elif action == "heal":
         result = ability_runtime.heal(data, "player", target_token, amount, origin="spell")
         messages.append(f"{target['name']}: +{result['restored']} HP (избыток {result['excess']})")
@@ -2030,6 +2047,10 @@ def evasion_chance(target):
     return round(min(.5,max(0,dex*.005)),8)
 
 
+def weapon_attack_amount(actor):
+    return (actor.get("sheet_profile") or {}).get("attack", actor.get("attack_damage", 0))
+
+
 def counterattack(data,source_token,target_token,result):
     target=participant(data,target_token);source=participant(data,source_token)
     if source_token==target_token or target[hp_fields(target)[0]]<=0 or source[hp_fields(source)[0]]<=0:return []
@@ -2043,7 +2064,7 @@ def counterattack(data,source_token,target_token,result):
     if blind_chance(target) and random.random()<blind_chance(target):return [f"{target['name']}: контратака не попала — ослепление"]
     if random.random()<evasion_chance(source):return [f"{source['name']}: уклонение от контратаки"]
     if source_token == 'player' and source.get('ten_invis'):return [f"{source['name']}: контратака не попала — невидимость"]
-    amount=round(target.get('sheet_profile',{}).get('attack',target.get('attack_damage',0)))
+    amount=round(weapon_attack_amount(target))
     amount=outgoing_damage(target,amount,'Физический')
     if ability_runtime.in_operation():
         event = ability_runtime.attack_context(data, target_token, source_token, "Физический",
@@ -2153,17 +2174,17 @@ def validate_character_actions(actions, *, distance_mode=None):
                              duration=action['duration'] or None, element=action['effect_element']))
 
 
-def action_amount(source, action, critical=False):
+def action_amount(source, action, critical=False, *, attack_delta=0, power_delta=0):
     if critical:
         if action['kind'] != 'damage' or not source.get('sheet_profile') or not action['shared_attack']:
             raise ValueError('Критический урон для этого действия не задан')
         from kalista_skills import factor
-        return round(source['sheet_profile']['critical_damage']*factor(action))
+        return round(max(0, source['sheet_profile']['critical_damage'] + 2*attack_delta)*factor(action))
     if action['shared_attack']:
         from kalista_skills import factor
-        return round((source['sheet_profile']['attack'] if source.get('sheet_profile') else source.get('attack_damage',0))*factor(action))
+        return round(max(0, weapon_attack_amount(source) + attack_delta)*factor(action))
     amount=action['amount']
-    if action['kind']=='damage' and action['damage_type']!='Физический':amount=round(amount*(1+source.get('spell_power',0)))
+    if action['kind']=='damage' and action['damage_type']!='Физический':amount=round(amount*(1+(max(0,source.get('spell_power',0)+power_delta/100) if power_delta else source.get('spell_power',0))))
     from kalista_skills import factor
     return round(amount*factor(action))
 
@@ -2193,6 +2214,19 @@ def action_damage_factor(target, action):
     return max(0,armor*(1-percent)-action.get('armor_penetration',0))/armor if armor else 1.0
 
 
+def _action_roll_context(data, source, target, action, *, reaction=False):
+    reach = action.get("reach", "Ближняя" if action["damage_type"] == "Физический" else "Дальняя")
+    return ability_runtime.attack_context(data, source, target, action["damage_type"],
+        "melee" if reach == "Ближняя" else "ranged",
+        origin="counterattack" if reaction else "attack", ability_id=action["id"])
+
+
+def _modulated_action_amount(data, context, actor, action, critical=False):
+    return action_amount(actor, action, critical,
+        attack_delta=ability_runtime.stat_delta(data, context["source"], "attack", context),
+        power_delta=ability_runtime.stat_delta(data, context["source"], "spell_power", context))
+
+
 def preview_action(data, source_token, action, token, critical=False, manual_amount=None,area_center=None):
     custom = ability_runtime.enabled(data)
     if custom:
@@ -2214,8 +2248,11 @@ def preview_action(data, source_token, action, token, critical=False, manual_amo
             strike = outgoing_damage(source,amount+bonus,action['damage_type'])
             defense = action_damage_factor(copy,action)
             if custom:
-                context = ability_runtime.attack_context(trial, source_token, token, action["damage_type"],
-                    "melee" if action.get("reach", "Ближняя" if action["damage_type"] == "Физический" else "Дальняя") == "Ближняя" else "ranged")
+                context = _action_roll_context(trial, source_token, token, action)
+                if manual_amount is None:
+                    projected = _modulated_action_amount(trial, context, source, action, critical)
+                    strike = outgoing_damage(source, round((projected+bonus)*action.get("multiplier", 1)),
+                                             action["damage_type"])
                 strike, effective, defense = ability_runtime.prepare_damage(trial, context, strike, preview_target=copy)
                 defense *= action_damage_factor(effective, action)
                 preview = damage_preview(effective, strike, action['damage_type'], defense_factor=defense)
@@ -2289,15 +2326,12 @@ def perform_action(data, source_token, action_id, victims, critical=False, react
         landed=False
         if action['kind'] == 'damage':
             if target[hp_fields(target)[0]] <= 0: raise ValueError('У цели 0 HP')
-            context = ability_runtime.attack_context(
-                candidate, source_token, token, action["damage_type"],
-                "melee" if action.get("reach", "Ближняя" if action["damage_type"] == "Физический" else "Дальняя") == "Ближняя" else "ranged",
-                ability_id=action_id)
+            context = _action_roll_context(candidate, source_token, token, action, reaction=reaction)
             if token == 'player' and target.get('ten_invis'):
                 if not simulation:
                     expires = ability_runtime.before_attack(candidate, context)
                     ability_runtime.emit(candidate, "miss", **context)
-                    ability_runtime.after_attack(candidate, context, expires)
+                    ability_runtime.after_attack(candidate, context, expires, deferred=False)
                 messages.append(f"{target['name']}: промах — невидимость")
                 continue
             for hit in range(action['hits']):
@@ -2322,11 +2356,17 @@ def perform_action(data, source_token, action_id, victims, critical=False, react
                 landed=True
                 critical_hit = False
                 hit_amount=amount
+                if expires is not None and manual_amount is None:
+                    projected = _modulated_action_amount(candidate, context, source, action)
+                    hit_amount = outgoing_damage(source, round((projected+extra_bonus)*action.get("multiplier", 1)),
+                                                 action["damage_type"])
                 if not simulation and manual_amount is None and action['shared_attack'] and source.get('sheet_profile'):
                     chance=min(.95,max(0,source['sheet_profile']['critical_chance']/100))
                     if chance>0 and random.random()<chance:
                         critical_hit = True
-                        hit_amount=outgoing_damage(source,round((action_amount(source,action,True)+extra_bonus)*action.get('multiplier',1)),action['damage_type'])
+                        critical_amount = (_modulated_action_amount(candidate, context, source, action, True)
+                                           if expires is not None else action_amount(source,action,True))
+                        hit_amount=outgoing_damage(source,round((critical_amount+extra_bonus)*action.get('multiplier',1)),action['damage_type'])
                         messages.append(f'Попадание {hit+1}: КРИТ — автоматический бросок {chance*100:g}%')
                 if not simulation and manual_amount is None and source_token.startswith('enemy:') and not source.get('sheet_profile') and source.get('critical_chance',0)>0 and random.random()<source.get('critical_chance',0)/100:
                     critical_hit = True
@@ -2339,12 +2379,12 @@ def perform_action(data, source_token, action_id, victims, critical=False, react
                     if critical_hit:
                         ability_runtime.emit(candidate, "critical_hit", **context)
                     result=ability_runtime.deal_damage(candidate, context, hit_amount, action=action)
-                    ability_runtime.after_attack(candidate, context, expires)
                 messages.append(f"Попадание {hit+1}: " + damage_message(target['name'], result))
                 if not simulation:
                     from kalista_statuses import on_hit
                     messages.extend(on_hit(target,action,hit_amount,candidate['round']))
                 if not simulation and not reaction:messages.extend(counterattack(candidate,source_token,token,result))
+                ability_runtime.after_attack(candidate, context, expires)
         elif action['kind'] == 'heal':
             result=(apply_healing(target, amount) if simulation else
                     ability_runtime.heal(candidate, source_token, token, amount))

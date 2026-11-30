@@ -33,7 +33,7 @@ from kalista_storage import (
     StaleState, create_snapshot, list_snapshots, load_current_state,
     read_state, restore_snapshot, undo_entries, write_state,
 )
-from kalista_engine import short_rest_kalista, spell_attack_preview
+from kalista_engine import short_rest_kalista, spell_attack_preview, spell_attack_raw
 import kalista_ability_runtime as ability_runtime
 import kalista_ability_ui as ability_ui
 from kalista_abilities import OWNER_STATE, write_ability_operation
@@ -454,7 +454,7 @@ def render_selected_spell(data, target_token, selected_id=None):
     if data.get('distance_mode')=='meters' and is_area(spell):
         render_area_spell(data,spell,target_token);render_spell_extras(data);return
     dual, soul = spell_bonuses(caster, spell)
-    raw = __import__("kalista_skills").spell_damage(caster,spell,dual,soul) if action == "damage" else spell.get("effect_value", 0)
+    raw = spell_attack_raw(data,spell,target_token,dual,soul) if action == "damage" else spell.get("effect_value", 0)
     st.caption(f"Мана {spell['mana']} · КД {spell.get('cd_left', 0)}/{spell.get('cd_max', 0)}")
     bonuses = (["Двойное пламя +5%"] if dual else []) + (["Ритуал +40%"] if soul else [])
     if bonuses: st.caption("Прямой урон: " + " · ".join(bonuses))
@@ -1079,10 +1079,10 @@ def render_area_spell(data,spell,token):
     from kalista_view import show_spell_damage
     show_spell_damage(caster,spell)
     center,tokens,problem=render_area_selection(data,'player',spell,token,'spell_area_'+str(spell['id']))
-    dual,soul=spell_bonuses(caster,spell);raw=__import__('kalista_skills').spell_damage(caster,spell,dual,soul)
+    dual,soul=spell_bonuses(caster,spell)
     st.caption(f"Мана {spell['mana']} · КД {spell.get('cd_left',0)}/{spell.get('cd_max',0)} · одно действие")
     for t in tokens:
-        a=participant(data,t);preview=spell_attack_preview(data,spell,t,raw)
+        a=participant(data,t);preview=spell_attack_preview(data,spell,t,spell_attack_raw(data,spell,t,dual,soul))
         st.info(f"{a['name']}: после защиты {preview['incoming']} урона · щит {preview['absorbed']} · потеря HP {preview['hp_loss']} · без учёта крита")
     used=sum(x['source']=='player' and x.get('counts',True) for x in data['turn_actions'])
     reason=problem or ('У Калисты 0 HP' if caster['hp_current']<=0 else '') or ('Не хватает маны' if caster['mana_current']<spell['mana'] else '') or ('Перезарядка' if spell.get('cd_left') else '') or ('Действия закончились' if data['combat_active'] and used>=2 else '') or ('Калиста под страхом' if any(x['kind']=='fear' for x in caster['effects']) else '')

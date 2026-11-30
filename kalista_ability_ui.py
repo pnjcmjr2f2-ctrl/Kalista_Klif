@@ -16,11 +16,11 @@ EDIT_PREFIX = "abilityedit:"
 TRIGGERS = dict(zip(
     ("manual", "combat_start", "combat_end", "turn_start", "turn_end", "round_end", "attack_attempt",
      "hit", "miss", "critical_hit", "dodge", "damage_dealt", "damage_received", "spell_cast",
-     "resource_spent", "resource_restored", "hp_changed", "death", "rest"),
+     "resource_spent", "resource_restored", "hp_changed", "death", "rest", "action_resolved"),
     ("Вручную", "Начало боя", "Конец боя", "Начало хода", "Конец хода", "Конец раунда",
      "Попытка атаки", "Попадание", "Промах", "Критическое попадание", "Уклонение",
      "Нанесение урона", "Получение урона", "Применение заклинания", "Расход ресурса",
-     "Восстановление ресурса", "Изменение HP", "Гибель", "Отдых"),
+     "Восстановление ресурса", "Изменение HP", "Гибель", "Отдых", "Разрешение атакующего заклинания"),
     strict=True,
 ))
 TYPES = {"active": "Активная", "passive": "Пассивная", "reactive": "Реактивная"}
@@ -30,7 +30,7 @@ ACTORS = {key: TARGETS[key] for key in ("owner", "source", "target")}
 SCOPES = dict(zip(a.SCOPES, ("Ход", "Раунд", "Бой", "До отдыха", "За всё время"), strict=True))
 OPERATIONS = {
     "damage": "Урон", "heal": "Лечение", "shield": "Щит", "resource_change": "Изменение ресурса",
-    "status": "Наложить статус", "remove_status": "Снять статус", "stat_modifier": "Поправка к броне",
+    "status": "Наложить статус", "remove_status": "Снять статус", "stat_modifier": "Поправка к характеристике", "resource_max": "Временная поправка максимума ресурса",
     "outgoing_multiplier": "Множитель исходящего урона", "incoming_multiplier": "Множитель входящего урона",
     "resistance_modifier": "Поправка к сопротивлению", "ignore_defense": "Игнорировать часть защиты",
     "counterattack": "Ответная атака",
@@ -203,7 +203,7 @@ def _conditions(key, old, abilities, resources, *, depth=0, optional=True):
 
 
 def _effect(key, old, abilities, resources, *, manual):
-    kinds = {kind: label for kind, label in OPERATIONS.items() if kind != "resource_change" or resources}
+    kinds = {kind: label for kind, label in OPERATIONS.items() if kind not in {"resource_change", "resource_max"} or resources}
     kind = _pick("Вид эффекта", kinds, key+"kind", old.get("kind"))
     previous = old if old.get("kind") == kind else {}
     stable = key+"id"
@@ -226,12 +226,32 @@ def _effect(key, old, abilities, resources, *, manual):
     if "resource" in fields:
         effect["resource"] = _pick("Ресурс эффекта", resources, key+"resource", previous.get("resource"))
     if "stat" in fields:
-        effect["stat"] = previous.get("stat", "armor")
-        if effect["stat"] != "armor":
-            st.warning("Прежняя поправка недоступна в бою.")
-            if _input(st.checkbox, "Заменить поправкой к броне", value=False, key=key+"replace-stat"):
-                effect["stat"] = "armor"
-    if "value" in fields:
+        choices = dict(a.SUPPORTED_STATS)
+        old_stat = previous.get("stat", "armor")
+        if old_stat not in choices:
+            choices[old_stat] = "Прежняя неподдерживаемая поправка"
+            st.warning("Выберите поддерживаемую характеристику, чтобы использовать эффект в бою.")
+        effect["stat"] = _pick("Характеристика", choices, key+"stat", old_stat)
+    if kind == "ignore_defense":
+        element = _pick("Область пробития", {"": "Все типы урона", **EVENT_VALUES["element"]},
+                        key+"penetration-element", previous.get("element", ""))
+        if element:
+            effect["element"] = element
+        with st.expander("Фильтр применения пробития"):
+            conditions = _conditions(key+"filter:", previous.get("conditions"), abilities, resources)
+            if conditions is not None:
+                effect["conditions"] = conditions
+    if kind == "damage" and _input(st.checkbox, "Считать заклинанием",
+                                    value=previous.get("attack_type") == "spell", key=key+"spell"):
+        effect["attack_type"] = "spell"
+    if kind == "resource_change" and _input(st.checkbox, "Остановиться у границы запаса",
+            value=previous.get("clamp", False), key=key+"clamp"):
+        effect["clamp"] = True
+    weapon = kind == "counterattack" and _input(st.checkbox, "Использовать атаку оружием и проверку попадания",
+                                            value=previous.get("weapon", False), key=key+"weapon")
+    if weapon:
+        effect.update(weapon=True, damage_type="Физический", value=0)
+    elif "value" in fields:
         effect["value"] = _input(st.number_input, "Величина эффекта", value=float(previous.get("value", 1)), key=key+"value")
     if kind in a.TEMPORARY:
         old_duration = previous.get("duration", {})
@@ -243,6 +263,9 @@ def _effect(key, old, abilities, resources, *, manual):
             if unit == "until_event":
                 clock["event"] = _pick("Событие окончания", TRIGGERS, key+"event", old_duration.get("event"))
                 clock["actor"] = _pick("Участник события окончания", ACTORS, key+"actor", old_duration.get("actor"))
+                for flag, label in (("keep_after_combat", "Сохранять после боя"), ("end_on_rest", "Снять при отдыхе")):
+                    if _input(st.checkbox, label, value=old_duration.get(flag, False), key=key+flag):
+                        clock[flag] = True
                 with st.expander("Фильтр окончания"):
                     condition = _conditions(key+"expiry:", old_duration.get("conditions"), abilities, resources)
                     if condition is not None:
@@ -256,7 +279,7 @@ def _effect(key, old, abilities, resources, *, manual):
                                   stack.get("limit", 2), 1, 100)}
         elif stack.get("mode") == "refresh":
             effect["stacking"] = stack
-    if "value" in fields:
+    if "value" in fields and not weapon:
         with st.expander("Рост эффекта по уровням"):
             scale = _scaling(key+"scaling:", previous.get("scaling"))
         if scale:
@@ -290,8 +313,10 @@ def _summary(record, ability_names, resource_names, *, level=None, overrides=Non
         st.caption("Лимиты · " + ", ".join(f"{SCOPES[k]}: {value}" for k, value in record["limits"].items()))
     for effect in record["effects"]:
         text = OPERATIONS[effect["kind"]]
-        if effect["kind"] == "stat_modifier" and effect["stat"] != "armor":
-            text = "Неподдерживаемая поправка"
+        if effect["kind"] == "stat_modifier":
+            text = a.SUPPORTED_STATS.get(effect["stat"], "Неподдерживаемая поправка")
+        if effect.get("weapon"):
+            text += " · от атаки оружием"
         details = [effect[k] for k in ("damage_type", "element") if k in effect]
         if "status" in effect:
             details.append(EFFECT_KINDS[effect["status"]])
@@ -301,7 +326,7 @@ def _summary(record, ability_names, resource_names, *, level=None, overrides=Non
             text += " · " + ", ".join(details)
         targets = [effect["target"]] if "target" in effect else record["targets"]
         text += " · " + ", ".join(TARGETS[t] for t in targets)
-        if "value" in effect:
+        if "value" in effect and not effect.get("weapon"):
             value = effect["value"] if level is None else a.preview_value(
                 effect["value"], level, effect.get("scaling"), override=(overrides or {}).get(effect["id"]))
             text += f" · {value:g}"
@@ -397,6 +422,12 @@ def _definition_editor(data, identity, catalog, root, revision, write):
                   cooldown=cooldown, charges=charges, limits=limits)
     if role:
         record["trigger_actor"] = role
+    if manual and not _input(st.checkbox, "Расходовать действие хода", value=old.get("counts_action", True), key=prefix+"consume-action"):
+        record["counts_action"] = False
+    if activation == "reactive" and trigger == "attack_attempt":
+        if _input(st.checkbox, "Реагировать после результата попытки", key=prefix+"after-attempt",
+                  value=old.get("reaction_timing") == "after_attack"):
+            record["reaction_timing"] = "after_attack"
     with st.expander("Предпросмотр механики"):
         level = _count("Уровень предпросмотра", prefix+"level", 1, 1, a.MAX_LEVEL)
         try:
@@ -497,12 +528,13 @@ def _assignments(data, catalog, campaign_id, root, revision, write, game_write):
     level = (actor.get("sheet_profile") or actor).get("level", 1)
     for key, record in balances.items():
         definition = resources[key]
-        maximum = a.resource_maximum(definition, record, level)
+        base_maximum = a.resource_maximum(definition, record, level)
+        maximum = a.effective_resource_maximum(definition, record, level, actor, key)
         row = prefix+"resource:"+key+":"
         with st.expander(f"{resource_names[key]} · {record['current']}/{maximum}"):
             if not locked:
                 use_override = _input(st.checkbox, "Личный максимум", value="maximum" in record, key=row+"use-maximum")
-                cap = _count("Личный максимум · значение", row+"maximum", maximum, maximum=10**12) if use_override else None
+                cap = _count("Личный максимум · значение", row+"maximum", base_maximum, maximum=10**12) if use_override else None
                 current = _count("Текущий запас", row+"current", record["current"], maximum=10**12)
                 if _button("Скорректировать без событий", key=row+"set", disabled=seen != revision):
                     _commit(write, prefix, seen, a.set_resource, ident, key, current=current, maximum=cap,
@@ -521,7 +553,7 @@ def _assignments(data, catalog, campaign_id, root, revision, write, game_write):
             enabled = _input(st.checkbox, "Включена у персонажа", value=current["enabled"], key=row+"enabled")
             overrides = {}
             for index, effect in enumerate(definition["effects"], 1):
-                if "value" not in effect:
+                if "value" not in effect or effect.get("weapon"):
                     continue
                 effect_id = effect["id"]
                 if _input(st.checkbox, f"Переопределить эффект {index}", value=effect_id in current["overrides"], key=row+effect_id):
@@ -589,7 +621,7 @@ def render_sheet(data, identity, character_id, token, campaign_id, revision, wri
     if balances:
         st.subheader("Личные ресурсы")
         for key, record in balances.items():
-            st.write(f"{resource_names[key]} · {record['current']}/{a.resource_maximum(resources[key], record, level)}")
+            st.write(f"{resource_names[key]} · {record['current']}/{a.effective_resource_maximum(resources[key], record, level, actor, key)}")
     if effects:
         st.subheader("Действующие пользовательские эффекты")
         for row in effects:

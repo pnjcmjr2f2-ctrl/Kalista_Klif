@@ -241,10 +241,155 @@ class RuntimeTests(TestCase):
             self.assertEqual(restore_snapshot(path, snapshot, load_current_state(path)[1], e.migrate_save), self.game)
 
 
+    def register_test_actor(self, data, suffix, *, attack=20, mana_max=0, controller="player"):
+        from kalista_characters import register_character
+        from kalista_player_model import create_character_sheet
+
+        ident, token = f"sample-{suffix}", f"character:sample-{suffix}"
+        actor = create_character_sheet(f"Испытатель {suffix}", level=5, mana_max=mana_max,
+                                       formula_adjustments={"attack": attack})
+        register_character(data, ident, actor, combat_token=token, controller_role="player",
+                           controller_id=controller)
+        return ident, token
+
+    def test_ash_reference_and_configurable_spell_chain(self):
+        record = "embers"
+        native = deepcopy(self.game)
+        del native[a.COMPONENT]
+        generic = deepcopy(native)
+        ident, token = self.register_test_actor(generic, "embers")
+        for data in (native, generic):
+            target = e.participant(data, "enemy:1")
+            target.update(hp=100000, hp_max=100000)
+            target["resists"].update(Огонь=50, Тьма=50)
+        e.recalc(native)
+        caster = e.participant(native, "player")
+        caster["mana_current"] = caster["mana_max"]
+        fire = caster["spells"][0]
+        fire.update(reach="Любая", area_radius_m=0)
+        raw = e.spell_attack_raw(native, fire, "enemy:1")
+        rank = caster["passives"]["ash_lady"].get("skill_rank", 1)
+        fire_filter = {"all": [condition("attack_type", "eq", "spell"), condition("element", "eq", "Огонь")]}
+        a.put_resource(generic, GM, dict(name="Угли", description="", initial=0, maximum=5,
+                       restore={}, reset={"rest": "empty"}), resource_id=record)
+        for ident_ability, spec in (
+            ("focus", definition("Раскрыть жар", "active", "manual", [
+                dict(id="penetration", kind="ignore_defense", value=30+rank-1, element="Огонь",
+                     conditions=fire_filter, duration=dict(unit="until_event", event="action_resolved",
+                     actor="owner", conditions=fire_filter, keep_after_combat=True, end_on_rest=True))
+             ], costs={record: 5}, counts_action=False)),
+            ("spark", definition("Искра", "active", "manual", [
+                dict(id="fire", kind="damage", value=raw, damage_type="Огонь", attack_type="spell", target="selected"),
+                dict(id="fuel", kind="resource_change", resource=record, value=1, clamp=True)])),
+            ("shadow", definition("Тёмный заряд", "active", "manual", [
+                dict(id="dark", kind="damage", value=raw, damage_type="Тьма", attack_type="spell", target="selected")])),
+        ):
+            a.put_ability(generic, GM, spec, ability_id=ident_ability)
+            a.assign_ability(generic, GM, ident, ident_ability)
+        a.assign_resource(generic, GM, ident, record)
+        with self.assertRaisesRegex(ValueError, "ресурса"):
+            r.activate(generic, PLAYER, ident, "focus")
+        with patch.object(e.random, "random", return_value=.99):
+            for _ in range(5):
+                e.cast_spell(native, fire, "enemy:1")
+                r.activate(generic, PLAYER, ident, "spark", target="enemy:1")
+        self.assertEqual(e.participant(native, "player")["pepel"], 5)
+        self.assertEqual(e.participant(generic, token)[a.OWNER_STATE]["resources"][record]["current"], 5)
+        e.activate_pepel(native)
+        r.activate(generic, PLAYER, ident, "focus")
+        for data in (native, generic):
+            e.start_combat(data)
+            e.end_combat(data)
+        self.assertTrue(e.participant(native, "player")["pepel_empower"])
+        self.assertTrue(e.participant(generic, token)[r.TIMED])
+        dark = next(spell for spell in e.participant(native, "player")["spells"] if spell["school"] == "Тьма")
+        dark.update(reach="Любая", area_radius_m=0)
+        with patch.object(e.random, "random", return_value=.99):
+            e.cast_spell(native, dark, "enemy:1")
+            r.activate(generic, PLAYER, ident, "shadow", target="enemy:1")
+        self.assertTrue(e.participant(native, "player")["pepel_empower"])
+        self.assertTrue(e.participant(generic, token)[r.TIMED])
+        hp = [e.participant(data, "enemy:1")["hp"] for data in (native, generic)]
+        with patch.object(e.random, "random", return_value=.99):
+            # Equalize the old last-school bonus before comparing fire resistance.
+            e.participant(native, "player")["last_school"] = "Огонь"
+            e.cast_spell(native, fire, "enemy:1")
+            r.activate(generic, PLAYER, ident, "spark", target="enemy:1")
+        self.assertEqual(hp[0]-e.participant(native, "enemy:1")["hp"],
+                         hp[1]-e.participant(generic, "enemy:1")["hp"])
+        self.assertFalse(e.participant(native, "player")["pepel_empower"])
+        self.assertNotIn(r.TIMED, e.participant(generic, token))
+        a.set_resource(generic, GM, ident, record, current=5)
+        e.participant(native, "player")["pepel"] = 5
+        e.activate_pepel(native)
+        r.activate(generic, PLAYER, ident, "focus")
+        before = [e.participant(data, "enemy:1")["hp"] for data in (native, generic)]
+        for data, actor in ((native, "player"), (generic, token)):
+            e.add_effect(e.participant(data, actor), dict(kind="blind", name="Туман", value=50, duration=1))
+        with patch.object(e.random, "random", return_value=0):
+            e.cast_spell(native, fire, "enemy:1")
+            r.activate(generic, PLAYER, ident, "spark", target="enemy:1")
+        self.assertEqual([e.participant(data, "enemy:1")["hp"] for data in (native, generic)], before)
+        self.assertFalse(e.participant(native, "player")["pepel_empower"])
+        self.assertNotIn(r.TIMED, e.participant(generic, token))
+        a.set_resource(generic, GM, ident, record, current=5)
+        r.activate(generic, PLAYER, ident, "focus")
+        from kalista_player_model import edit_player_sheet, sheet_snapshot
+
+        rested = edit_player_sheet(generic, "rest", {}, sheet_snapshot(generic, "rest", character_id=ident),
+                                   character_id=ident)
+        self.assertNotIn(r.TIMED, e.participant(rested, token))
+        self.assertEqual(e.participant(rested, token)[a.OWNER_STATE]["resources"][record]["current"], 0)
+
+    def test_weapon_counter_reference_across_attack_outcomes(self):
+        from kalista_engine import imported_friend
+
+        native = deepcopy(self.game)
+        del native[a.COMPONENT]
+        original = imported_friend()
+        native["characters"][COMPANION_ID] = original
+        original["actions"] = [e.action_template("Проверочное оружие", shared_attack=True)]
+        original["counterattack_enabled"] = True
+        damage = e.weapon_attack_amount(original)
+        generic = deepcopy(self.game)
+        ident, token = self.register_test_actor(generic, "counter", attack=damage)
+        a.put_ability(generic, GM, definition("Ответ оружием", "reactive", "attack_attempt", [
+            dict(id="answer", kind="counterattack", damage_type="Физический", value=0,
+                 weapon=True, target="source")], chance=.65, trigger_actor="target",
+            reaction_timing="after_attack", conditions={"all": [
+                condition("distance", "le", 5), condition("origin", "ne", "counterattack")
+            ]}), ability_id="answer")
+        a.assign_ability(generic, GM, ident, "answer")
+        for miss, dodge, shield, roll, retaliation_dodge, distance in (
+                (0, 0, 0, .64, 0, "Ближняя"), (1, 0, 0, .64, 0, "Ближняя"),
+                (0, 1, 0, .64, 0, "Ближняя"), (0, 0, 100, .64, 0, "Ближняя"),
+                (0, 0, 0, .65, 0, "Ближняя"), (0, 0, 0, .64, 1, "Ближняя"),
+                (0, 0, 0, .64, 0, "Дальняя")):
+            losses = []
+            for base, victim in ((native, "ally"), (generic, token)):
+                data = deepcopy(base)
+                attacker = e.participant(data, "enemy:1")
+                attacker.update(hp=1000, hp_max=1000)
+                action = attacker["actions"][0]
+                action["reach"] = "Любая"
+                defender = e.participant(data, victim)
+                data["distances"]["|".join(sorted((victim, "enemy:1")))] = distance
+                if shield:
+                    e.add_effect(defender, dict(kind="shield", name="Щит", value=shield))
+                rolls = [0, roll, .5] if miss else [.5, roll, .5]
+                with patch.object(e, "ranged_miss_chance", return_value=miss), patch.object(
+                        e, "evasion_chance", side_effect=lambda target: retaliation_dodge if target["name"] == attacker["name"] else dodge), patch.object(
+                        e.random, "random", side_effect=rolls):
+                    e.perform_action(data, "enemy:1", action["id"], [victim])
+                losses.append(1000-e.participant(data, "enemy:1")["hp"])
+            self.assertEqual(losses, [round(damage), round(damage)] if roll < .65 and not retaliation_dodge
+                             and distance == "Ближняя" else [0, 0])
+
     def test_streamlit_constructor_and_player_activation(self):
         from shutil import copyfile
 
         from streamlit.testing.v1 import AppTest
+        from kalista_characters import assign_controller
         from проверка_авторизации import access
 
         with TemporaryDirectory() as directory:
@@ -254,7 +399,13 @@ class RuntimeTests(TestCase):
             save = root / "kalista_save.json"
             del self.game[a.COMPONENT]
             e.recalc(self.game)
-            e.set_initiative(self.game, "ally", 999)
+            owner_id, owner_token = self.register_test_actor(self.game, "forms")
+            other_id, _ = self.register_test_actor(self.game, "other", controller="boris")
+            assign_controller(self.game, COMPANION_ID, "gm")
+            actor = e.participant(self.game, owner_token)
+            actor["actions"].insert(0, e.action_template("Проверочное оружие", shared_attack=True))
+            e.validate_action_state(self.game)
+            e.set_initiative(self.game, owner_token, 999)
             e.set_initiative(self.game, "enemy:1", 998)
             write_state(save, self.game, revision(""), e.migrate_save)
 
@@ -303,12 +454,23 @@ class RuntimeTests(TestCase):
             self.assertTrue(any("Название способности" in row.value for row in gm.error))
             self.assertEqual(before, save.read_bytes())
             widget(gm, "text_input", "Название способности").set_value("Горячая защита")
-            widget(gm, "number_input", "Количество эффектов").set_value(2)
+            widget(gm, "number_input", "Количество эффектов").set_value(3)
             run(gm)
             effects = [row for row in gm.selectbox if row.label == "Вид эффекта"]
             effects[0].set_value("shield")
-            effects[1].set_value("outgoing_multiplier")
+            effects[1].set_value("stat_modifier")
+            effects[2].set_value("resource_max")
             run(gm)
+            widget(gm, "selectbox", "Характеристика").set_value("attack")
+            gm.selectbox(key="abilityedit:None:definition:new:effect:1:stat_modifier:duration").set_value("personal_turns")
+            gm.number_input(key="abilityedit:None:definition:new:effect:2:resource_max:value").set_value(2.)
+            gm.selectbox(key="abilityedit:None:definition:new:effect:2:resource_max:duration").set_value("personal_turns")
+            widget(gm, "multiselect", "Какие лимиты применять").set_value(["combat"])
+            gm.selectbox(key="abilityedit:None:definition:new:condition:mode").set_value("leaf")
+            run(gm)
+            widget(gm, "selectbox", "Что сравнить").set_value("level")
+            run(gm)
+            widget(gm, "selectbox", "Сравнение").set_value("ge")
             st_name = "abilityedit:None:definition:new:effect:0:shield:"
             gm.number_input(key=st_name+"value").set_value(40.)
             gm.selectbox(key=st_name+"scaling:mode").set_value("linear")
@@ -327,6 +489,9 @@ class RuntimeTests(TestCase):
             records = load_current_state(save)[0][a.COMPONENT]["abilities"]
             clone, = set(records)-{active}
             self.assertEqual(records[active]["effects"], records[clone]["effects"])
+            gm.selectbox(key=f"abilityedit:None:definition:{clone}:effect:0:shield:scaling:mode").set_value("")
+            click(gm, "Сохранить способность")
+            self.assertNotIn("scaling", load_current_state(save)[0][a.COMPONENT]["abilities"][clone]["effects"][0])
 
             widget(gm, "selectbox", "Определение").set_value("")
             run(gm)
@@ -337,7 +502,10 @@ class RuntimeTests(TestCase):
             widget(gm, "selectbox", "Когда срабатывает").set_value("attack_attempt")
             widget(gm, "selectbox", "Роль владельца в событии").set_value("target")
             widget(gm, "multiselect", "Цели способности").set_value(["source"])
-            widget(gm, "number_input", "Величина эффекта").set_value(20.)
+            widget(gm, "checkbox", "Использовать атаку оружием и проверку попадания").set_value(True)
+            widget(gm, "slider", "Вероятность, %").set_value(65.)
+            run(gm)
+            widget(gm, "checkbox", "Реагировать после результата попытки").set_value(True)
             click(gm, "Сохранить способность")
             state, rev = load_current_state(save)
             reaction, = set(state[a.COMPONENT]["abilities"])-{active, clone}
@@ -353,19 +521,62 @@ class RuntimeTests(TestCase):
             self.assertEqual(widget(gm, "text_area", "Описание способности").value, "Из другой ревизии")
             click(gm, "Обновить игру")
             click(gm, "Перезагрузить форму")
+            widget(gm, "selectbox", "Определение").set_value("")
+            run(gm)
+            widget(gm, "text_input", "Название способности").set_value("Раскрыть жар")
+            widget(gm, "selectbox", "Вид эффекта").set_value("ignore_defense")
+            run(gm)
+            widget(gm, "selectbox", "Область пробития").set_value("Огонь")
+            widget(gm, "number_input", "Величина эффекта").set_value(30.)
+            widget(gm, "selectbox", "Длительность").set_value("until_event")
+            widget(gm, "checkbox", "Расходовать действие хода").set_value(False)
+            widget(gm, "multiselect", "Какие ресурсы расходуются").set_value([resource])
+            run(gm)
+            widget(gm, "selectbox", "Событие окончания").set_value("action_resolved")
+            widget(gm, "checkbox", "Сохранять после боя").set_value(True)
+            widget(gm, "checkbox", "Снять при отдыхе").set_value(True)
+            widget(gm, "number_input", "Стоимость · Жар").set_value(5)
+            ash_effect = "abilityedit:None:definition:new:effect:0:ignore_defense:"
+            gm.selectbox(key=ash_effect+"expiry:mode").set_value("leaf")
+            gm.selectbox(key=ash_effect+"filter:mode").set_value("leaf")
+            run(gm)
+            gm.selectbox(key=ash_effect+"filter:leaf:field").set_value("attack_type")
+            gm.selectbox(key="abilityedit:None:definition:new:effect:0:ignore_defense:expiry:leaf:field").set_value("element")
+            run(gm)
+            gm.selectbox(key=ash_effect+"expiry:leaf:element:value").set_value("Огонь")
+            gm.selectbox(key=ash_effect+"filter:leaf:attack_type:value").set_value("spell")
+            click(gm, "Сохранить способность")
+            models = load_current_state(save)[0][a.COMPONENT]["abilities"]
+            ash, = set(models)-{active, clone, reaction}
+            self.assertEqual(models[ash]["effects"][0]["duration"]["conditions"]["value"], "Огонь")
+            self.assertFalse(models[ash]["counts_action"])
+            self.assertEqual(models[ash]["effects"][0]["conditions"]["value"], "spell")
+
             section(gm, "Назначения")
             widget(gm, "selectbox", "Способность для назначения").set_value(active)
-            widget(gm, "selectbox", "Персонаж").set_value(COMPANION_ID)
+            widget(gm, "selectbox", "Персонаж").set_value(owner_id)
             run(gm)
-            widget(gm, "multiselect", "Кому назначить").set_value([COMPANION_ID, HERO_ID])
+            widget(gm, "multiselect", "Кому назначить").set_value([owner_id, other_id])
             run(gm)
             click(gm, "Назначить выбранным")
             widget(gm, "selectbox", "Способность для назначения").set_value(reaction)
             run(gm)
-            widget(gm, "multiselect", "Кому назначить").set_value([COMPANION_ID])
+            widget(gm, "multiselect", "Кому назначить").set_value([owner_id])
+            run(gm)
+            click(gm, "Назначить выбранным")
+            widget(gm, "selectbox", "Способность для назначения").set_value(ash)
+            run(gm)
+            widget(gm, "multiselect", "Кому назначить").set_value([owner_id])
             run(gm)
             click(gm, "Назначить выбранным")
             click(gm, "Назначить ресурс")
+            widget(gm, "checkbox", "Переопределить эффект 2").set_value(True)
+            run(gm)
+            widget(gm, "number_input", "Значение эффекта 2").set_value(5.)
+            button = next(row for row in gm.button if row.label == "Сохранить параметры персонажа"
+                          and f":ability:{active}:" in row.key)
+            button.click()
+            run(gm)
             widget(gm, "number_input", "Текущий запас").set_value(2)
             with patch.object(r, "emit", wraps=r.emit) as events:
                 click(gm, "Скорректировать без событий")
@@ -388,34 +599,55 @@ class RuntimeTests(TestCase):
             self.assertFalse(any("Раздел конструктора" == row.label for row in player.radio))
             state, rev = load_current_state(save)
             with self.assertRaises(ValueError):
-                a.write_ability_operation(save, PLAYER, rev, a.assign_resource, HERO_ID, resource)
+                a.write_ability_operation(save, PLAYER, rev, a.assign_resource, other_id, resource)
             with self.assertRaises(ValueError):
-                r.activate_saved(save, PLAYER, rev, HERO_ID, active)
+                r.activate_saved(save, PLAYER, rev, other_id, active)
             self.assertEqual(load_current_state(save)[1], rev)
             click(player, "Активировать · Горячая защита")
             spent, rev = load_current_state(save)
-            owner = e.participant(spent, "ally")
+            owner = e.participant(spent, owner_token)
             self.assertEqual(owner[a.OWNER_STATE]["resources"][resource]["current"], 2)
             self.assertEqual(owner[a.OWNER_STATE]["abilities"][active]["cooldown_left"], 2)
-            self.assertEqual(len(owner[r.TIMED]), 2)
+            self.assertEqual(len(owner[r.TIMED]), 3)
+            self.assertTrue(any("Жар · 2/7" in row.value for row in player.markdown))
             self.assertTrue(widget(player, "button", "Активировать · Горячая защита").disabled)
 
             player.radio(key="player_section").set_value("Бой")
             run(player)
+            self.assertEqual(e.participant(spent, owner_token)["sheet_profile"]["attack"], 20)
+            preview = e.preview_action(spent, owner_token, owner["actions"][0], "enemy:1")
+            self.assertEqual(preview["hp_max"], 25)
+            with patch.object(e.random, "random", return_value=.99):
+                click(player, "Применить действие")
+            after_hit, _ = load_current_state(save)
+            self.assertEqual(e.participant(after_hit, "enemy:1")["hp"], 175)
             click(player, "Конец моего хода")
             click(gm, "Обновить игру")
-            widget(gm, "selectbox", "Цель действия").set_value("ally")
+            widget(gm, "selectbox", "Цель действия").set_value(owner_token)
             run(gm)
-            with patch.object(e.random, "random", return_value=.99):
+            with patch.object(e.random, "random", side_effect=[.99, .64, .99]):
                 click(gm, "Применить действие")
             result, _ = load_current_state(save)
-            self.assertEqual(e.participant(result, "enemy:1")["hp"], 180)
-            self.assertEqual(e.participant(result, "ally")[a.OWNER_STATE]["abilities"][reaction]["uses"]["combat"], 1)
+            self.assertEqual(e.participant(result, "enemy:1")["hp"], 150)
+            self.assertEqual(e.participant(result, owner_token)[a.OWNER_STATE]["abilities"][reaction]["uses"]["combat"], 1)
             cold = client("Игрок · Шеогарат", "old-test")
             cold.radio(key="player_section").set_value("Мои способности")
             run(cold)
-            self.assertTrue(any("Жар · 2/5" in row.value for row in cold.markdown))
+            self.assertTrue(any("Жар · 2/7" in row.value for row in cold.markdown))
             self.assertTrue(widget(cold, "button", "Активировать · Горячая защита").disabled)
+            r.change_resource_saved(save, GM, load_current_state(save)[1], owner_id, resource, 5)
+            check, _ = load_current_state(save)
+            self.assertEqual(e.participant(check, owner_token)[a.OWNER_STATE]["resources"][resource]["current"], 7)
+            e.end_combat(check)
+            self.assertEqual(e.participant(check, owner_token)[a.OWNER_STATE]["resources"][resource]["current"], 5)
+            self.assertEqual(e.preview_action(check, owner_token,
+                             e.participant(check, owner_token)["actions"][0], "enemy:1")["hp_max"], 20)
+            e.start_combat(check)
+            e.advance_turn(check)
+            self.assertEqual(a.effective_resource_maximum(
+                check[a.COMPONENT]["resources"][resource],
+                e.participant(check, owner_token)[a.OWNER_STATE]["resources"][resource],
+                5, e.participant(check, owner_token), resource), 5)
 
 
 if __name__ == "__main__":

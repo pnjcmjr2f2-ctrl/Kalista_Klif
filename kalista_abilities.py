@@ -18,7 +18,7 @@ TRIGGERS = frozenset({
     "manual", "combat_start", "combat_end", "turn_start", "turn_end", "round_end",
     "attack_attempt", "hit", "miss", "critical_hit", "dodge", "damage_dealt",
     "damage_received", "spell_cast", "resource_spent", "resource_restored",
-    "hp_changed", "death", "rest",
+    "hp_changed", "death", "rest", "action_resolved",
 })
 EVENT_ORIGINS = frozenset({"manual", "attack", "spell", "item", "status", "ability", "counterattack", "system"})
 ATTACK_TYPES = frozenset({"melee", "ranged", "spell"})
@@ -32,13 +32,16 @@ ABILITY_FIELDS = {
 COMPARISONS = {"eq", "ne", "lt", "le", "gt", "ge"}
 STATS = {"strength", "endurance", "agility", "wisdom", "intelligence", "charisma",
          "armor", "attack", "spell_power", "initiative"}
-TEMPORARY = {"shield", "status", "stat_modifier", "outgoing_multiplier",
+SUPPORTED_STATS = {"armor": "Броня", "attack": "Атака оружием", "spell_power": "Сила заклинаний (п. п.)"}
+
+TEMPORARY = {"resource_max", "shield", "status", "stat_modifier", "outgoing_multiplier",
              "incoming_multiplier", "resistance_modifier", "ignore_defense"}
 OPERATIONS = {
     "damage": {"value", "damage_type"},
     "heal": {"value"},
     "shield": {"value"},
     "resource_change": {"value", "resource"},
+    "resource_max": {"value", "resource"},
     "status": {"status", "value"},
     "remove_status": {"status"},
     "stat_modifier": {"stat", "value"},
@@ -223,7 +226,10 @@ def _duration(record, abilities, resources):
     unit = record.get("unit")
     _choice(unit, fields, "Длительность")
     _object(record, {"unit"} | fields[unit], "Длительность",
-            {"conditions"} if unit == "until_event" else ())
+            {"conditions", "keep_after_combat", "end_on_rest"} if unit == "until_event" else ())
+    for flag in ("keep_after_combat", "end_on_rest"):
+        if flag in record:
+            _boolean(record[flag], flag)
     if "count" in record:
         _integer(record["count"], "Длительность", 1)
     if unit == "until_event":
@@ -248,6 +254,9 @@ def _effect(effect, abilities, resources):
         optional.add("scaling")
     if kind == "status":
         optional.add("element")
+    options = {"ignore_defense": {"element", "conditions"},
+               "counterattack": {"weapon"}, "damage": {"attack_type"}, "resource_change": {"clamp"}}
+    optional |= options.get(kind, set())
     _object(effect, {"id", "kind"} | fields, "Эффект", optional)
     _id(effect["id"], "Эффект")
     if "target" in effect:
@@ -259,6 +268,16 @@ def _effect(effect, abilities, resources):
                          ("stat", STATS), ("status", EFFECT_KINDS)):
         if key in effect:
             _choice(effect[key], choices, key)
+    if "conditions" in effect:
+        _conditions(effect["conditions"], abilities, resources)
+    if "attack_type" in effect:
+        _choice(effect["attack_type"], {"spell"}, "Тип действия урона")
+    for flag in ("weapon", "clamp"):
+        if flag in effect:
+            _boolean(effect[flag], flag)
+    if effect.get("weapon") and (effect["damage_type"] != "Физический" or
+                                  effect["value"] != 0 or "scaling" in effect):
+        raise ValueError("Урон ответа оружием берётся из атаки персонажа")
     if "resource" in fields:
         _reference(effect["resource"], resources, "Ресурс эффекта")
     if "value" in fields:
@@ -281,7 +300,7 @@ def _effect(effect, abilities, resources):
 
 def _effect_value(effect, value):
     kind = effect["kind"]
-    signed = kind in {"resource_change", "stat_modifier", "resistance_modifier"} or (
+    signed = kind in {"resource_change", "resource_max", "stat_modifier", "resistance_modifier"} or (
         kind == "status" and effect["status"] in {"armor", "resist"}
     )
     percentage = kind == "ignore_defense" or (
@@ -291,7 +310,14 @@ def _effect_value(effect, value):
 
 
 def _ability(record, abilities, resources):
-    _object(record, ABILITY_FIELDS, "Способность", {"trigger_actor"})
+    _object(record, ABILITY_FIELDS, "Способность", {"trigger_actor", "reaction_timing", "counts_action"})
+    if "counts_action" in record:
+        _boolean(record["counts_action"], "Расход действия")
+        if record["activation"] != "active":
+            raise ValueError("Расход действия задаётся только для активной способности")
+    if "reaction_timing" in record and (record["trigger"] != "attack_attempt"
+            or record["activation"] != "reactive" or record["reaction_timing"] != "after_attack"):
+        raise ValueError("Отложенная реакция доступна для попытки атаки")
     _text(record["name"], "Название способности", required=True)
     _text(record["description"], "Описание способности")
     _choice(record["activation"], {"active", "passive", "reactive"}, "Активация")
@@ -357,6 +383,7 @@ def validate_event_context(event):
         "source", "target", "damage_type", "element", "attack_type", "distance",
         "ability_id", "parent_event_id", "event_id", "resource_id", "amount",
         "hp_before", "hp_after", "hp_lost", "absorbed", "chain_id", "owner", "selected",
+        "elements", "split_spell",
     })
     _choice(event["trigger"], TRIGGERS, "Событие")
     _choice(event["origin"], EVENT_ORIGINS, "Происхождение события")
@@ -366,6 +393,12 @@ def validate_event_context(event):
     for key, choices in (("damage_type", DAMAGE_TYPES), ("element", ELEMENTS), ("attack_type", ATTACK_TYPES)):
         if key in event:
             _choice(event[key], choices, key)
+    if "elements" in event:
+        _sequence(event["elements"], "Стихии")
+        for element in event["elements"]:
+            _choice(element, DAMAGE_TYPES, "Стихия компонента")
+    if "split_spell" in event:
+        _boolean(event["split_spell"], "Раздельная защита заклинания")
     if "distance" in event:
         _number(event["distance"], "Дистанция", 0)
     for key in ("amount", "hp_before", "hp_after", "hp_lost", "absorbed"):
@@ -382,7 +415,14 @@ def resource_maximum(definition, balance, level):
     return round(preview_value(definition["maximum"], level, definition.get("maximum_scaling")))
 
 
-def _validate_owner(state, abilities, resources, level):
+def effective_resource_maximum(definition, balance, level, actor, key):
+    base = resource_maximum(definition, balance, level)
+    delta = sum(row["value"] for row in actor.get("active_ability_effects", ())
+                if row["kind"] == "resource_max" and row["resource"] == key)
+    return max(0, min(10**12, round(base + delta)))
+
+
+def _validate_owner(state, abilities, resources, level, actor):
     _object(state, {"abilities", "resources"}, "Состояние способностей")
     for key, record in _mapping(state["abilities"], "Назначения").items():
         _reference(key, abilities, "Назначенная способность")
@@ -395,7 +435,7 @@ def _validate_owner(state, abilities, resources, level):
         _object(record["uses"], set(SCOPES), "Счётчики применения")
         for value in record["uses"].values():
             _integer(value, "Счётчик применения")
-        effects = {effect["id"]: effect for effect in definition["effects"] if "value" in effect}
+        effects = {effect["id"]: effect for effect in definition["effects"] if "value" in effect and not effect.get("weapon")}
         for ident, value in _mapping(record["overrides"], "Переопределения эффектов").items():
             _reference(ident, effects, "Переопределяемый эффект")
             _effect_value(effects[ident], value)
@@ -404,7 +444,8 @@ def _validate_owner(state, abilities, resources, level):
         _object(record, {"current"}, "Запас ресурса", {"maximum"})
         maximum = resource_maximum(resources[key], record, level)
         _integer(maximum, "Максимум владельца", resources[key]["initial"])
-        _integer(record["current"], "Запас владельца", 0, maximum)
+        _integer(record["current"], "Запас владельца", 0,
+                 effective_resource_maximum(resources[key], record, level, actor, key))
 
 
 def validate_custom_abilities(data):
@@ -436,7 +477,7 @@ def validate_custom_abilities(data):
             raise ValueError(f"Способность {key}: {exc}") from exc
     for actor in owners:
         level = (actor.get("sheet_profile") or actor).get("level", 1)
-        _validate_owner(actor[OWNER_STATE], abilities, resources, level)
+        _validate_owner(actor[OWNER_STATE], abilities, resources, level, actor)
 
 
 def _gm(identity):
@@ -510,9 +551,9 @@ def copy_ability(data, identity, source_id, *, ability_id=None, name=None):
     if record["conditions"] is not None:
         replace_self(record["conditions"])
     for effect in record["effects"]:
-        conditions = effect.get("duration", {}).get("conditions")
-        if conditions is not None:
-            replace_self(conditions)
+        for node in (effect.get("duration", {}).get("conditions"), effect.get("conditions")):
+            if node is not None:
+                replace_self(node)
     return put_ability(data, identity, record, ability_id=new_id)
 
 
@@ -616,7 +657,7 @@ def _change_resource(data, identity, character_id, resource_id, amount, directio
         actor = get_mutable_character(data, character_id, state_campaign_id=campaign_id,
                                       active_campaign_id=campaign_id)
         level = (actor.get("sheet_profile") or actor).get("level", 1)
-        if updated > resource_maximum(component["resources"][resource_id], record, level):
+        if updated > effective_resource_maximum(component["resources"][resource_id], record, level, actor, resource_id):
             raise ValueError("Превышен максимум ресурса")
         record["current"] = updated
         return updated

@@ -7,7 +7,7 @@ import operator
 import random
 from uuid import uuid4
 
-from kalista_abilities import COMPONENT, OWNER_STATE, SCOPES, preview_value, resource_maximum
+from kalista_abilities import COMPONENT, OWNER_STATE, SCOPES, SUPPORTED_STATS, preview_value, effective_resource_maximum
 from kalista_auth import Identity, require_character
 from kalista_characters import character_bindings
 
@@ -93,6 +93,9 @@ def _condition(data, node, owner, event):
         return any(_condition(data, item, owner, event) for item in node["any"])
     field = node["field"]
     if "actor" not in node:
+        if field == "element" and "elements" in event:
+            match = node["value"] in event["elements"]
+            return match if node["op"] == "eq" else not match
         value = event.get(field)
     else:
         token = owner if node["actor"] == "owner" else event.get(node["actor"])
@@ -158,7 +161,7 @@ def _resource(data, token, key, delta, *, clamp=False, origin="ability"):
     record = actor.get(OWNER_STATE, {}).get("resources", {}).get(key)
     if record is None:
         raise ValueError(f"Ресурс {key} не назначен цели")
-    maximum = resource_maximum(data[COMPONENT]["resources"][key], record, _profile(actor).get("level", 1))
+    maximum = effective_resource_maximum(data[COMPONENT]["resources"][key], record, _profile(actor).get("level", 1), actor, key)
     before = record["current"]
     after = before + delta
     if clamp:
@@ -188,18 +191,22 @@ def _timed(data, token, owner, ability_id, effect, value, native=None):
     row = dict(owner=owner, ability=ability_id, effect=effect["id"], kind=effect["kind"], value=value,
                duration=deepcopy(duration), left=duration.get("count", 0),
                applied_turn=data.get("turn_serial", 0), applied_round=data.get("round", 0))
-    for key in ("stat", "element"):
+    for key in ("stat", "element", "conditions", "resource"):
         if key in effect:
-            row[key] = effect[key]
+            row[key] = deepcopy(effect[key])
     if native is not None:
         row["native"] = native
     rows.append(row)
+    if effect["kind"] == "resource_max":
+        _clamp_capacity(data, token, effect["resource"])
     return True
 
 
 def _remove(data, token, row, *, expired=True):
     actor = e.participant(data, token)
     actor[TIMED].remove(row)
+    if expired and row["kind"] == "resource_max":
+        _clamp_capacity(data, token, row["resource"])
     if "native" in row:
         effects = actor.get("effects", [])
         native = next((effect for effect in effects if effect["id"] == row["native"]), None)
@@ -207,6 +214,27 @@ def _remove(data, token, row, *, expired=True):
             actor["fear_immunity_turns"] = max(1, actor.get("fear_immunity_turns", 0))
         effects[:] = [effect for effect in effects if effect["id"] != row["native"]]
     # Keep an empty list while applying an effect so existing references remain valid.
+
+
+def _clamp_capacity(data, token, key):
+    actor = e.participant(data, token)
+    balance = actor.get(OWNER_STATE, {}).get("resources", {}).get(key)
+    if balance is None:
+        raise ValueError("Ресурс эффекта не назначен цели")
+    maximum = effective_resource_maximum(data[COMPONENT]["resources"][key], balance,
+                                         _profile(actor).get("level", 1), actor, key)
+    if balance["current"] > maximum:
+        _resource(data, token, key, maximum - balance["current"])
+
+
+def _weapon_target(data, owner, token):
+    if owner == token or e.distance_between(data, owner, token) != "Ближняя":
+        return False
+    if data.get("distance_mode") != "meters":
+        return True
+    from kalista_obstacles import blocking_wall
+
+    return not blocking_wall(data, data["positions"][owner], data["positions"][token])
 
 
 def _effects(data, owner, ident, definition, event, *, manual):
@@ -217,6 +245,8 @@ def _effects(data, owner, ident, definition, event, *, manual):
         targets = _targets(data, [effect["target"]] if "target" in effect else definition["targets"], owner, event)
         if effect["kind"] in {"damage", "counterattack"}:
             targets = [token for token in targets if _alive(e.participant(data, token))]
+        if effect["kind"] == "counterattack" and effect.get("weapon"):
+            targets = [token for token in targets if _weapon_target(data, owner, token)]
         if not targets:
             if manual:
                 raise ValueError("У эффекта нет допустимой цели")
@@ -248,8 +278,16 @@ def _run(data, owner, ident, definition, event, *, manual=False):
     # Reserve the cost before publishing resource events so reactions see the actual balance.
     for resource, cost in definition["costs"].items():
         _resource(data, owner, resource, -cost)
+    spells = [effect["damage_type"] for effect, _, value in prepared
+              if effect.get("attack_type") == "spell" and value > 0]
+    spell_event = dict(source=owner, attack_type="spell", origin="spell", ability_id=ident,
+                       elements=list(dict.fromkeys(spells)))
+    if spells:
+        emit(data, "spell_cast", **spell_event)
     outcomes = [_apply(data, owner, ident, definition, effect, target, value)
                 for effect, targets, value in prepared for target in targets]
+    if spells:
+        emit(data, "action_resolved", **spell_event)
     name = e.participant(data, owner)["name"]
     chain["log"].append(f"{name}: {definition['name']} · " + " · ".join(outcomes))
     return True
@@ -261,14 +299,29 @@ def _apply(data, owner, ident, definition, effect, token, value):
     if kind in {"damage", "counterattack"}:
         if not _alive(target):
             return f"{target['name']}: цель уже повержена"
+        if kind == "counterattack" and effect.get("weapon"):
+            return _weapon_counter(data, owner, token, ident)
+        spell = effect.get("attack_type") == "spell"
         event = attack_context(data, owner, token, effect["damage_type"],
-                               "melee" if kind == "counterattack" else None,
-                               origin="counterattack" if kind == "counterattack" else "ability",
+                               "melee" if kind == "counterattack" else effect.get("attack_type"),
+                               origin="counterattack" if kind == "counterattack" else "spell" if spell else "ability",
                                ability_id=ident)
-        existing = before_attack(data, event) if kind == "counterattack" else None
-        if kind == "counterattack":
+        existing = before_attack(data, event) if kind == "counterattack" or spell else None
+        if spell:
+            from kalista_statuses import blind_chance
+
+            chance = blind_chance(e.participant(data, owner))
+            if chance and random.random() < chance:
+                emit(data, "miss", **event)
+                after_attack(data, event, existing)
+                return f"{target['name']}: промах"
+        if kind == "counterattack" or spell:
             emit(data, "hit", **event)
         if _alive(target):
+            if spell:
+                caster = e.participant(data, owner)
+                power = max(0, caster.get("spell_power", 0) + stat_delta(data, owner, "spell_power", event) / 100)
+                value = e.spell_raw(value, power)
             result = deal_damage(data, event, max(0, round(value)))
             outcome = e.damage_message(target["name"], result)
         else:
@@ -279,9 +332,9 @@ def _apply(data, owner, ident, definition, effect, token, value):
         result = heal(data, owner, token, max(0, round(value)), origin="ability")
         return f"{target['name']}: +{result['restored']} HP"
     if kind == "resource_change":
-        _resource(data, token, effect["resource"], round(value))
+        _resource(data, token, effect["resource"], round(value), clamp=effect.get("clamp", False))
         return f"{target['name']}: {effect['resource']} {round(value):+d}"
-    if kind in MODIFIERS:
+    if kind in MODIFIERS or kind == "resource_max":
         _supported_modifier(effect)
         applied = _timed(data, token, owner, ident, effect, value)
         return f"{target['name']}: {effect['id']}" if applied else f"{target['name']}: предел стаков"
@@ -308,8 +361,41 @@ def _apply(data, owner, ident, definition, effect, token, value):
         return f"{target['name']}: {e.EFFECT_KINDS[status]}"
 
 
+def _weapon_counter(data, owner, token, ident):
+    from kalista_statuses import blind_chance, on_hit
+
+    actor, target = e.participant(data, owner), e.participant(data, token)
+    event = attack_context(data, owner, token, "Физический", "melee", origin="counterattack", ability_id=ident)
+    existing = before_attack(data, event)
+    chance = blind_chance(actor)
+    if not _alive(actor) or not _alive(target):
+        after_attack(data, event, existing)
+        return "Контратака прервана"
+    if chance and random.random() < chance:
+        emit(data, "miss", **event)
+        after_attack(data, event, existing)
+        return "Контратака: промах из-за ослепления"
+    if random.random() < e.evasion_chance(target):
+        emit(data, "dodge", **event)
+        after_attack(data, event, existing)
+        return "Уклонение от контратаки"
+    if target.get("ten_invis"):
+        emit(data, "miss", **event)
+        after_attack(data, event, existing, deferred=False)
+        return "Контратака: цель невидима"
+    raw = max(0, round(e.weapon_attack_amount(actor) + stat_delta(data, owner, "attack", event)))
+    amount = e.outgoing_damage(actor, raw, "Физический")
+    emit(data, "hit", **event)
+    result = deal_damage(data, event, amount)
+    sword = next((item for item in actor.get("actions", ()) if item.get("shared_attack")
+                  and item["kind"] == "damage" and item.get("hit_effect")), {})
+    logs = on_hit(target, sword, amount, data["round"])
+    after_attack(data, event, existing)
+    return " · ".join([e.damage_message(target["name"], result), *logs])
+
+
 def _supported_modifier(effect):
-    if effect["kind"] == "stat_modifier" and effect["stat"] != "armor":
+    if effect["kind"] == "stat_modifier" and effect["stat"] not in SUPPORTED_STATS:
         raise ValueError(f"Поправка {effect['stat']} пока не подключена к боевому расчёту")
 
 
@@ -345,9 +431,10 @@ def emit(data, trigger, **context):
         _dispatch(data, trigger, event)
     finally:
         events.pop()
+    return event
 
 
-def _dispatch(data, trigger, event):
+def _dispatch(data, trigger, event, *, deferred=False):
     existing = {id(row) for _, actor in _timed_actors(data) for row in actor.get(TIMED, ())}
     definitions = data[COMPONENT]["abilities"]
     for owner, character_id in _owners(data):
@@ -358,12 +445,13 @@ def _dispatch(data, trigger, event):
         for ident in sorted(state["abilities"]):
             definition = definitions[ident]
             if (definition["trigger"] == trigger and trigger != "manual" and not _continuous(definition)
+                    and (definition.get("reaction_timing") == "after_attack") == deferred
                     and _owner_matches(owner, event, definition.get("trigger_actor", "any"))):
                 _run(data, owner, ident, definition, dict(event, owner=character_id))
-        if _owner_matches(owner, event):
+        if not deferred and _owner_matches(owner, event):
             for key in sorted(state["resources"]):
                 _resource_rule(data, owner, key, trigger)
-    if trigger != "attack_attempt":
+    if not deferred and trigger != "attack_attempt":
         consume(data, event, once=False, ordinal=existing)
 
 
@@ -381,7 +469,7 @@ def _resource_rule(data, owner, key, trigger):
     if trigger in definition["reset"]:
         reset = definition["reset"][trigger]
         actor = e.participant(data, owner)
-        maximum = resource_maximum(definition, record, _profile(actor).get("level", 1))
+        maximum = effective_resource_maximum(definition, record, _profile(actor).get("level", 1), actor, key)
         value = {"empty": 0, "initial": definition["initial"], "maximum": maximum}[reset]
         _resource(data, owner, key, value - record["current"], clamp=True)
     else:
@@ -398,7 +486,7 @@ def prune_timed(data):
 
 
 def validate_runtime(data):
-    from kalista_abilities import _choice, _duration, _id, _integer, _number, _object, _sequence
+    from kalista_abilities import _choice, _conditions, _duration, _id, _integer, _number, _object, _sequence
 
     owners = character_bindings(data)
     component = data[COMPONENT]
@@ -410,11 +498,11 @@ def validate_runtime(data):
         for row in actor[TIMED]:
             _object(row, {"owner", "ability", "effect", "kind", "value", "duration", "left",
                           "applied_turn", "applied_round"}, "Действующий эффект",
-                    {"native", "stat", "element"})
+                    {"native", "stat", "element", "resource", "conditions"})
             _choice(row["owner"], owners, "Владелец эффекта")
             _choice(row["ability"], component["abilities"], "Определение действующего эффекта")
             _id(row["effect"], "ID эффекта")
-            _choice(row["kind"], MODIFIERS | {"status", "shield"}, "Вид действующего эффекта")
+            _choice(row["kind"], MODIFIERS | {"status", "shield", "resource_max"}, "Вид действующего эффекта")
             _number(row["value"], "Величина эффекта")
             _duration(row["duration"], component["abilities"], component["resources"])
             _integer(row["left"], "Остаток длительности")
@@ -431,7 +519,15 @@ def validate_runtime(data):
             elif "native" in row:
                 raise ValueError("Поправка не может ссылаться на статус")
             if row["kind"] == "stat_modifier":
-                _choice(row.get("stat"), {"armor"}, "Поправка")
+                _choice(row.get("stat"), SUPPORTED_STATS, "Поправка")
+            if row["kind"] == "resource_max":
+                _choice(row.get("resource"), actor.get(OWNER_STATE, {}).get("resources", {}), "Ресурс эффекта")
+            if "conditions" in row:
+                if row["kind"] != "ignore_defense":
+                    raise ValueError("Фильтр недопустим у такого эффекта")
+                _conditions(row["conditions"], component["abilities"], component["resources"])
+            if "element" in row:
+                _choice(row["element"], e.ELEMENTS if row["kind"] != "status" else e.DAMAGE_TYPES, "Стихия эффекта")
             if row["kind"] == "resistance_modifier":
                 _choice(row.get("element"), e.ELEMENTS, "Сопротивление")
             if row["kind"] in {"outgoing_multiplier", "incoming_multiplier", "ignore_defense"}:
@@ -444,6 +540,8 @@ def lifecycle(data, trigger, token=None):
     clock = {"turn_end": "personal_turns", "round_end": "rounds"}.get(trigger)
     for target, actor in _timed_actors(data):
         for row in list(actor.get(TIMED, ())):
+            if row not in actor.get(TIMED, ()):
+                continue
             if "native" in row and not any(effect["id"] == row["native"] for effect in actor.get("effects", ())):
                 _remove(data, target, row)
                 continue
@@ -455,7 +553,11 @@ def lifecycle(data, trigger, token=None):
                 row["left"] -= 1
                 if row["left"] == 0:
                     _remove(data, target, row)
-            if row in actor.get(TIMED, ()) and trigger == "combat_end" and row["duration"]["unit"] != "permanent":
+            duration = row["duration"]
+            if (row in actor.get(TIMED, ()) and trigger == "combat_end" and duration["unit"] != "permanent"
+                    and not duration.get("keep_after_combat")):
+                _remove(data, target, row)
+            if trigger == "rest" and target == token and duration.get("end_on_rest"):
                 _remove(data, target, row)
     scope = {"turn_start": "turn", "round_end": "round", "combat_start": "combat", "rest": "rest"}.get(trigger)
     for owner, _ in _owners(data):
@@ -515,18 +617,27 @@ def before_attack(data, context):
     if _chain.get() is None:
         return None
     existing = {id(row) for _, actor in _timed_actors(data) for row in actor.get(TIMED, ())}
-    emit(data, "attack_attempt", **context)
-    return existing
+    return existing, emit(data, "attack_attempt", **context)
 
 
-def after_attack(data, context, existing):
-    if existing is not None:
-        consume(data, dict(context, trigger="attack_attempt"), ordinal=existing)
+def after_attack(data, context, attempt, *, deferred=True):
+    if attempt is None:
+        return
+    existing, event = attempt
+    if deferred:
+        events = _chain.get()["events"]
+        events.append(event["event_id"])
+        try:
+            _dispatch(data, "attack_attempt", event, deferred=True)
+        finally:
+            events.pop()
+    consume(data, dict(context, trigger="attack_attempt"), ordinal=existing)
 
 
 def _modifiers(data, token, event):
     actor = e.participant(data, token)
-    yield from (row for row in actor.get(TIMED, ()) if row["kind"] in MODIFIERS)
+    yield from (row for row in actor.get(TIMED, ()) if row["kind"] in MODIFIERS
+                and _condition(data, row.get("conditions"), row["owner"], event))
     for owner, _ in _owners(data):
         source = e.participant(data, owner)
         for ident, assigned in source.get(OWNER_STATE, {}).get("abilities", {}).items():
@@ -535,9 +646,25 @@ def _modifiers(data, token, event):
                 continue
             for effect in definition["effects"]:
                 selectors = [effect["target"]] if "target" in effect else definition["targets"]
-                if token in _targets(data, selectors, owner, event):
+                if token in _targets(data, selectors, owner, event) and _condition(
+                        data, effect.get("conditions"), owner, event):
                     _supported_modifier(effect)
                     yield dict(effect, value=_amount(source, assigned, effect))
+
+
+def stat_delta(data, token, stat, context):
+    if not enabled(data):
+        return 0
+    return sum(row["value"] for row in _modifiers(data, token, context)
+               if row["kind"] == "stat_modifier" and row["stat"] == stat)
+
+
+def element_defense_factor(data, context, element):
+    factor = 1.0
+    for row in _modifiers(data, context["source"], dict(context, element=element, elements=[element])):
+        if row["kind"] == "ignore_defense" and row.get("element") == element:
+            factor *= 1 - row["value"] / 100
+    return factor
 
 
 def prepare_damage(data, context, amount, defense_factor=1.0, *, preview_target=None):
@@ -550,8 +677,10 @@ def prepare_damage(data, context, amount, defense_factor=1.0, *, preview_target=
     for row in _modifiers(data, source, context) if source is not None else ():
         if row["kind"] == "outgoing_multiplier":
             outgoing *= row["value"]
-        elif row["kind"] == "ignore_defense":
+        elif row["kind"] == "ignore_defense" and "element" not in row:
             ignore *= 1 - row["value"] / 100
+    if source is not None and context["damage_type"] in e.ELEMENTS and not context.get("split_spell"):
+        ignore *= element_defense_factor(data, context, context["damage_type"])
     target = dict(target if preview_target is None else preview_target)
     target["effects"] = list(target.get("effects", ()))
     for row in _modifiers(data, context["target"], context):
@@ -666,7 +795,7 @@ def _activation(data, identity, character_id, ability_id, target):
         raise ValueError("Способность не поддерживает ручную активацию")
     if ability_id not in e.participant(data, owner).get(OWNER_STATE, {}).get("abilities", {}):
         raise ValueError("Способность не назначена персонажу")
-    e.check_action_limit(data, owner)
+    e.check_action_limit(data, owner, reaction=not definition.get("counts_action", True))
     if data["combat_active"] and (not e.get_current_actor(data) or e.actor_token(e.get_current_actor(data)) != owner):
         raise ValueError("Сейчас ход другого участника")
     actor = e.participant(data, owner)
@@ -691,7 +820,7 @@ def _activation(data, identity, character_id, ability_id, target):
     for effect, targets, _ in _effects(data, owner, ability_id, definition, event, manual=True):
         if effect["kind"] in MODIFIERS:
             _supported_modifier(effect)
-        if effect["kind"] == "resource_change":
+        if effect["kind"] in {"resource_change", "resource_max"}:
             for token in targets:
                 balances = e.participant(data, token).get(OWNER_STATE, {}).get("resources", {})
                 if effect["resource"] not in balances:
@@ -717,7 +846,8 @@ def activate(data, identity, character_id, ability_id, *, target=None):
         return False
     emit(data, "manual", origin="manual", source=owner, target=target, ability_id=ability_id)
     actor = e.participant(data, owner)
-    e.record_turn_action(data, owner, definition["name"], actor["name"], definition["name"])
+    e.record_turn_action(data, owner, definition["name"], actor["name"], definition["name"],
+                         counts=definition.get("counts_action", True))
     if data["combat_active"]:
         e.refresh_turn_order(data)
     return True
